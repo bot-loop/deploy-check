@@ -1,0 +1,59 @@
+# Job을 만들 수 있으면 같은 네임스페이스의 Secret과 다른 ServiceAccount를 쓰는 Pod을 띄울 수 있다.
+# 이 네임스페이스에는 Secret과 권한이 있는 ServiceAccount를 두지 않는다.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: deploy-check
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: deploycheck-runner
+  namespace: deploy-check
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: deploycheck-job
+  namespace: deploy-check
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: deploycheck-runner
+  namespace: deploy-check
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: deploycheck-runner
+  namespace: deploy-check
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: deploycheck-runner
+subjects:
+  - kind: ServiceAccount
+    name: deploycheck-runner
+    namespace: deploy-check
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: deploy-check
+  namespace: deploy-check
+spec:
+  hard:
+    count/jobs.batch: "20"

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"syscall"
@@ -30,11 +31,24 @@ func main() {
 	os.Exit(code)
 }
 
+// checkAddr는 demo.CheckAddr에 더해 Pod 안에서 Service가 닿는 POD_IP를 허용한다.
+func checkAddr(addr, podIP string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || podIP == "" || host != podIP {
+		return demo.CheckAddr(addr)
+	}
+	ip, err := netip.ParseAddr(podIP)
+	if err != nil || !ip.Is4() || ip.IsUnspecified() || ip.IsLoopback() || ip.IsMulticast() {
+		return fmt.Errorf("POD_IP %q: must be a unicast IPv4 address of this pod", podIP)
+	}
+	return demo.CheckAddr(net.JoinHostPort("127.0.0.1", port))
+}
+
 // run은 ctx가 끝날 때까지 서비스를 실행하고 종료 코드를 돌려준다.
 func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	addr := fs.String("addr", "", "listen address, 127.0.0.1:<port> (required)")
+	addr := fs.String("addr", "", "listen address, 127.0.0.1:<port> or $POD_IP:<port> (required)")
 	version := fs.String("version", "", "value of the X-Demo-Version header (required)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -49,7 +63,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	if *version == "" {
 		return fail(exitUsage, errors.New("--version is required"))
 	}
-	if err := demo.CheckAddr(*addr); err != nil {
+	if err := checkAddr(*addr, getenv("POD_IP")); err != nil {
 		return fail(exitUsage, err)
 	}
 	mutation, err := demo.ParseMutation(getenv("DEMO_MUTATION"))

@@ -3,10 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/bot-loop/deploy-check/run"
 )
 
 const passSuite = "../../run/testdata/suite/pass"
@@ -239,5 +245,84 @@ func TestRunCommandRejectsLintViolation(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("%s exists (%v)", path, err)
 		}
+	}
+}
+
+// versionServer는 요청마다 next가 준 버전을 헤더에 싣는다.
+func versionServer(t *testing.T, next func(n int) string) string {
+	t.Helper()
+	var mu sync.Mutex
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		n++
+		w.Header().Set("X-Demo-Version", next(n))
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func TestRunResultLine(t *testing.T) {
+	out := t.TempDir()
+	target := versionServer(t, func(int) string { return "v2" })
+	got := invoke(append(runArgs(fakeHurl(t, failReport, "4", ""), out), "--target", target, "--result-line",
+		"--run-id", "0123456789abcdef", "--version-path", "/healthz", "--version-header", "X-Demo-Version")...)
+	line, ok := strings.CutPrefix(got.stdout, "deploycheck-result: ")
+	if got.code != 1 || !ok || strings.Count(got.stdout, "\n") != 1 {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q", got.code, got.stdout, got.stderr)
+	}
+	var res run.Result
+	if err := json.Unmarshal([]byte(line), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.RunID != "0123456789abcdef" || !res.VersionChecked || res.TargetVersion != "v2" || res.Verdict != run.Fail {
+		t.Errorf("result = %+v", res)
+	}
+	if span := readSpans(t, out)[0]; !strings.Contains(span, `"bot.deploy_check.run_id":"0123456789abcdef"`) ||
+		!strings.Contains(span, `"bot.deploy_check.version_checked":true`) {
+		t.Errorf("span = %s", span)
+	}
+}
+
+func TestPrintResultLineLimit(t *testing.T) {
+	var w bytes.Buffer
+	if err := printResultLine(&w, run.Result{Detail: strings.Repeat("x", maxResultLine)}); err == nil || w.Len() != 0 {
+		t.Errorf("err = %v, wrote %d", err, w.Len())
+	}
+}
+
+func TestRunVersionChangedDuringRun(t *testing.T) {
+	// 앞의 세 번은 v2, 실행 뒤의 확인은 v3
+	target := versionServer(t, func(n int) string {
+		if n > 3 {
+			return "v3"
+		}
+		return "v2"
+	})
+	out := t.TempDir()
+	got := invoke(append(runArgs(fakeHurl(t, passReport, "0", ""), out), "--target", target,
+		"--version-path", "/healthz", "--version-header", "X-Demo-Version")...)
+	result := readResult(t, out)
+	if got.code != 3 || !strings.Contains(result, `"reason": "version_mismatch"`) || !strings.Contains(result, `"version_checked": false`) {
+		t.Errorf("code = %d, result = %s", got.code, result)
+	}
+}
+
+func TestRunRejectsVersionArgs(t *testing.T) {
+	hurl := fakeHurl(t, passReport, "0", "")
+	for name, extra := range map[string][]string{
+		"path_only":   {"--version-path", "/healthz"},
+		"header_only": {"--version-header", "X-V"},
+		"wait_only":   {"--version-wait", "1s"},
+		"bad_path":    {"--version-path", "healthz", "--version-header", "X-V"},
+		"bad_run_id":  {"--run-id", "xyz"},
+		"empty_id":    {"--run-id", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := invoke(append(runArgs(hurl, t.TempDir()), extra...)...); got.code != 2 {
+				t.Errorf("code = %d, stderr = %q", got.code, got.stderr)
+			}
+		})
 	}
 }

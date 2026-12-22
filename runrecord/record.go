@@ -22,10 +22,18 @@ const (
 	targetVersion = "bot.deploy_check.target_version"
 	verdict       = "bot.deploy_check.verdict"
 	reason        = "bot.deploy_check.reason"
+
+	kind           = "bot.deploy_check.kind"
+	runID          = "bot.deploy_check.run_id"
+	versionChecked = "bot.deploy_check.version_checked"
+	cleanup        = "bot.deploy_check.cleanup"
 )
 
 // record.Span.Validate가 요구하지 않는 속성.
-var deployRequired = []string{record.ExpectedSource, record.RuleVersion, service, targetVersion, verdict}
+var (
+	deployRequired = []string{service, targetVersion, verdict}
+	suiteRequired  = []string{record.ExpectedSource, record.RuleVersion}
+)
 
 // Run은 배포 확인 실행 한 번의 사실이다. 빈 값은 속성에 넣지 않는다.
 type Run struct {
@@ -62,6 +70,11 @@ func Span(r Run) (record.Span, error) {
 	s := record.Span{
 		record.BotID:     botID,
 		record.LatencyMs: res.FinishedAt.Sub(res.StartedAt).Milliseconds(),
+		kind:             "expect",
+		versionChecked:   res.VersionChecked,
+	}
+	if res.CleanupError != "" {
+		s[cleanup] = "failed"
 	}
 	// bot.execution_status는 봇 실행의 상태다. 대상이 기대값에 실패한 실행도 success다.
 	var status string
@@ -82,6 +95,7 @@ func Span(r Run) (record.Span, error) {
 		service:                res.Service,
 		targetVersion:          r.TargetVersion,
 		verdict:                string(res.Verdict),
+		runID:                  string(res.RunID),
 	} {
 		if v != "" {
 			s[k] = v
@@ -93,7 +107,11 @@ func Span(r Run) (record.Span, error) {
 	}
 
 	errs := []error{s.Validate(nil)}
-	for _, k := range deployRequired {
+	required := deployRequired
+	if !endedWithoutSuite(res) {
+		required = slices.Concat(deployRequired, suiteRequired)
+	}
+	for _, k := range required {
 		if _, ok := s[k]; !ok {
 			errs = append(errs, fmt.Errorf("배포 확인 필수 속성 없음: %s", k))
 		}
@@ -102,6 +120,22 @@ func Span(r Run) (record.Span, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// endedWithoutSuite는 Job이 결과를 내기 전에 끝나 기대값 다이제스트를 알 수 없는 판정 불가인지 본다.
+// 이런 실행도 기록이 빠지지 않아야 한다.
+func endedWithoutSuite(res run.Result) bool {
+	if res.Verdict != run.Undecidable {
+		return false
+	}
+	switch res.Reason {
+	case run.JobCreate, run.JobAPI, run.JobTimeout, run.JobPod, run.JobResult:
+		return true
+	case run.Cancelled:
+		// job 명령의 취소는 결과를 받기 전이라 기대값 정보가 없다.
+		return res.SuiteDigest == "" && res.ExpectedSource == ""
+	}
+	return false
 }
 
 // Append는 s를 path 끝에 JSON 한 줄로 붙인다. 폴더가 없으면 만든다.

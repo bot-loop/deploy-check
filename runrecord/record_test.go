@@ -79,18 +79,20 @@ func TestSpanValidates(t *testing.T) {
 		t.Fatalf("Validate 실패: %v", err)
 	}
 	want := record.Span{
-		record.BotID:                      "deploy-verify",
-		record.BotVersion:                 "0.1.0",
-		record.Trigger:                    "human",
-		record.TaskKey:                    "demo@v2",
-		record.ExecutionStatus:            "success",
-		record.DataScope:                  "internal",
-		record.ExpectedSource:             "human",
-		record.RuleVersion:                "sha256:abc",
-		record.LatencyMs:                  int64(1500),
-		"bot.deploy_check.service":        "demo",
-		"bot.deploy_check.target_version": "v2",
-		"bot.deploy_check.verdict":        "pass",
+		record.BotID:                       "deploy-verify",
+		record.BotVersion:                  "0.1.0",
+		record.Trigger:                     "human",
+		record.TaskKey:                     "demo@v2",
+		record.ExecutionStatus:             "success",
+		record.DataScope:                   "internal",
+		record.ExpectedSource:              "human",
+		record.RuleVersion:                 "sha256:abc",
+		record.LatencyMs:                   int64(1500),
+		"bot.deploy_check.service":         "demo",
+		"bot.deploy_check.target_version":  "v2",
+		"bot.deploy_check.verdict":         "pass",
+		"bot.deploy_check.kind":            "expect",
+		"bot.deploy_check.version_checked": false,
 	}
 	if len(got[0]) != len(want) {
 		t.Errorf("속성 = %v", got[0])
@@ -222,5 +224,45 @@ func TestAppendKeepsEarlierLines(t *testing.T) {
 func TestAppendReportsWriteError(t *testing.T) {
 	if err := Append(t.TempDir(), record.Span{}); err == nil {
 		t.Fatal("폴더에 쓰기는 실패해야 함")
+	}
+}
+
+func TestSpanRunAttributes(t *testing.T) {
+	r := valid()
+	r.Result.RunID, r.Result.VersionChecked, r.Result.CleanupError = "0123456789abcdef", true, "secret-error"
+	s := span(t, r)
+	if s["bot.deploy_check.run_id"] != "0123456789abcdef" || s["bot.deploy_check.version_checked"] != true ||
+		s["bot.deploy_check.cleanup"] != "failed" {
+		t.Errorf("span = %v", s)
+	}
+}
+
+func TestSpanJobReasonWithoutSuite(t *testing.T) {
+	for _, reason := range []run.Reason{run.JobCreate, run.JobAPI, run.JobTimeout, run.JobPod, run.JobResult, run.Cancelled} {
+		r := valid()
+		r.Result.Verdict, r.Result.Reason = run.Undecidable, reason
+		r.Result.ExpectedSource, r.Result.SuiteDigest = "", ""
+		s := span(t, r)
+		if _, ok := s[record.ExpectedSource]; ok || s[record.ExecutionStatus] != "undecidable" {
+			t.Errorf("%s: span = %v", reason, s)
+		}
+	}
+	// 다른 이유와 판정에는 기대값 출처가 필요하다.
+	for _, tc := range []struct {
+		verdict run.Verdict
+		reason  run.Reason
+		digest  string
+	}{
+		{run.Undecidable, run.VersionMismatch, ""},
+		{run.Undecidable, run.ToolExit, ""},
+		{run.Undecidable, run.Cancelled, "sha256:abc"},
+		{run.Pass, run.JobResult, ""},
+	} {
+		r := valid()
+		r.Result.Verdict, r.Result.Reason = tc.verdict, tc.reason
+		r.Result.ExpectedSource, r.Result.SuiteDigest = "", tc.digest
+		if _, err := Span(r); err == nil {
+			t.Errorf("%s/%s: 기대값 출처 없이 통과", tc.verdict, tc.reason)
+		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bot-loop/deploy-check/runid"
 	"github.com/bot-loop/deploy-check/suite"
 )
 
@@ -32,7 +33,9 @@ type Config struct {
 	Suite    string        // 기대값 디렉터리
 	Target   string        // http(s)://호스트[:포트]
 	HurlPath string        // 이름이면 PATH에서 찾음
-	Timeout  time.Duration // 실행 전체 상한
+	Timeout  time.Duration // Hurl 실행의 상한. Probe.Wait는 따로 센다
+	Probe    *Probe        // nil이면 버전을 확인하지 않음
+	RunID    runid.ID      // 비어 있어도 됨
 }
 
 // ErrInput은 실행 전에 거부한 입력이다.
@@ -41,12 +44,17 @@ var ErrInput = errors.New("입력 오류")
 // Run은 ErrInput으로 감싼 오류와 임시 폴더를 만들지 못한 오류만 돌려준다.
 // 도구 실패는 Result.Verdict로 나온다.
 func Run(ctx context.Context, c Config) (Result, error) {
-	target, err := parseTarget(c.Target)
+	target, err := ParseTarget(c.Target)
 	if err != nil {
 		return Result{}, err
 	}
 	if c.Timeout <= 0 {
 		return Result{}, fmt.Errorf("%w: timeout은 0보다 커야 함", ErrInput)
+	}
+	if c.Probe != nil {
+		if err := c.Probe.Check(); err != nil {
+			return Result{}, err
+		}
 	}
 	expect, err := loadSuite(c.Suite)
 	if err != nil {
@@ -77,6 +85,7 @@ func Run(ctx context.Context, c Config) (Result, error) {
 
 	res := Result{
 		SchemaVersion:  schemaVersion,
+		RunID:          c.RunID,
 		Service:        filepath.Base(suiteAbs),
 		Target:         target,
 		SuiteDigest:    expect.Digest,
@@ -96,6 +105,16 @@ func Run(ctx context.Context, c Config) (Result, error) {
 		},
 		reportDir: filepath.Join(tmp, "report"),
 	}
+	if c.Probe != nil {
+		if last, err := c.Probe.wait(ctx, target); err != nil {
+			res.Verdict, res.Reason, res.Detail = Undecidable, VersionMismatch, last
+			if !errors.Is(err, errVersion) {
+				res.Reason = Cancelled
+			}
+			res.FinishedAt = time.Now().UTC()
+			return res, nil
+		}
+	}
 	runCtx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
 	out := h.run(ctx, runCtx, target, expect.Files)
@@ -104,11 +123,31 @@ func Run(ctx context.Context, c Config) (Result, error) {
 	if out.judged.Files != nil {
 		res.Files = out.judged.Files
 	}
+	if c.Probe != nil {
+		recheck(ctx, *c.Probe, target, &res)
+	}
 	res.FinishedAt = time.Now().UTC()
 	return res, nil
 }
 
-func parseTarget(raw string) (string, error) {
+// recheck는 실행 중에 대상 버전이 바뀌었으면 통과와 실패를 판정 불가로 바꾼다.
+func recheck(ctx context.Context, p Probe, target string, res *Result) {
+	value, err := p.read(ctx, target)
+	if err == nil && value == p.Want {
+		res.VersionChecked = true
+		return
+	}
+	if res.Verdict == Undecidable {
+		return
+	}
+	res.Verdict, res.Reason, res.Detail = Undecidable, VersionMismatch, seen(value, err)
+	if ctx.Err() != nil {
+		res.Reason = Cancelled
+	}
+}
+
+// ParseTarget은 대상 주소를 검사하고 http(s)://호스트[:포트] 모양으로 돌려준다.
+func ParseTarget(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	// 입력에 비밀번호가 있을 수 있어 오류 문구에 원문을 싣지 않는다.
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||

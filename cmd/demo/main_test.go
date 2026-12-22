@@ -116,3 +116,38 @@ func TestRunServesAndStops(t *testing.T) {
 		t.Fatal("server did not stop")
 	}
 }
+
+func TestRunPodIP(t *testing.T) {
+	for name, tc := range map[string]struct{ podIP, addr string }{
+		"unspecified":    {"0.0.0.0", "0.0.0.0:0"},
+		"different_host": {"10.0.0.1", "10.0.0.2:0"},
+		"not_set":        {"", "10.0.0.1:0"},
+		"loopback":       {"127.0.0.2", "127.0.0.2:0"},
+		"multicast":      {"224.0.0.1", "224.0.0.1:0"},
+		"ipv6":           {"fd00::1", "[fd00::1]:0"},
+		"not_an_ip":      {"localhost", "localhost:0"},
+		"bad_port":       {"10.0.0.1", "10.0.0.1:x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			var out, errOut bytes.Buffer
+			getenv := func(key string) string {
+				if key == "POD_IP" {
+					return tc.podIP
+				}
+				return ""
+			}
+			code := run(ctx, []string{"--addr", tc.addr, "--version", "v1"}, getenv, &out, &errOut)
+			if code != 2 || out.Len() != 0 {
+				t.Errorf("code = %d, stdout = %q, stderr = %q, want 2 and no server", code, out.String(), errOut.String())
+			}
+		})
+	}
+	// Pod의 주소는 이 환경에 없어 listen하지 않고 검사만 본다.
+	for _, addr := range []string{"10.0.0.1:8080", "127.0.0.1:8080"} {
+		if err := checkAddr(addr, "10.0.0.1"); err != nil {
+			t.Errorf("checkAddr(%s): %v", addr, err)
+		}
+	}
+}
