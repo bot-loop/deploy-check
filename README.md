@@ -30,6 +30,7 @@
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
 | `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`, `lint`, `expect-guard`만 있음 |
+| `runrecord/` | 실행 한 번의 `record.Span` 생성과 JSON Lines 저장 | 있음 |
 | `run/` | Hurl 실행과 보고 판정 | 있음 |
 | `suite/` | 기대값 디렉터리 읽기와 lint | 있음 |
 | `guard/` | 기대값 변경의 승인 확인과 약해진 단언 표시 | 있음 |
@@ -107,9 +108,12 @@ PR 커밋을 받아 둔 git 저장소의 루트에서 실행함. CI 워크플로
 
 ```sh
 go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
-"${TMPDIR:-/tmp}/deploycheck" run --suite expect/<service> --target <url> [--hurl hurl] [--out out] [--timeout 2m]
+"${TMPDIR:-/tmp}/deploycheck" run --suite expect/<service> --target <url> \
+  --target-version <버전> --bot-version <버전> --trigger <human|schedule|interject|bot> --data-scope internal \
+  [--hurl hurl] [--out out] [--timeout 2m]
 ```
 
+- `--target-version`, `--bot-version`, `--trigger`, `--data-scope`는 필수. `--data-scope`는 `internal`만 받음. 실패 문구에 응답 값이 들어가므로 고객 데이터 대상은 실행하지 않음
 - Hurl 8.1.0만 판정함. 다른 버전은 판정 불가. 설치는 [Hurl 설치 문서](https://github.com/Orange-OpenSource/hurl/blob/8.1.0/docs/installation.md)를 따름
 - `--target`은 `http(s)://호스트[:포트]`. 경로, 쿼리, 사용자 정보가 있으면 거부함
 - 실행 전에 `--suite`를 lint함. 위반이 있으면 모두 출력하고 Hurl을 실행하지 않음
@@ -118,6 +122,7 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 - 결과에 `suite_digest`(`meta.yaml`과 `.hurl`의 이름·내용 해시)와 `expected_source`를 남김
 - Hurl에는 `PATH`, `TMPDIR`, 빈 `HOME`과 `XDG_CONFIG_HOME`만 넘김. 프록시 변수를 넘기지 않아 대상에 직접 연결함
 - 결과는 `<out>/result.json`(권한 0600)과 표준 출력에 남김. 시작할 때 이전 `result.json`을 지움
+- span을 남기지 못하면 `result.json`도 남기지 않고 종료 코드 4. 판정은 저장 전에 표준 출력에 나오므로 호출한 쪽은 종료 코드로 판단함
 - 상태나 버전 단언이 틀리면 Hurl이 그 요청의 나머지 단언을 평가하지 않아 실패 목록에 뒤 단언이 없을 수 있음
 - 판정 불가의 이유는 `reason`에 코드로, Hurl 표준 오류의 마지막 2KiB는 `detail`에 남김. 응답 값이 섞일 수 있음
 
@@ -127,9 +132,30 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 | 1 | 실패(단언 실패, `lint` 위반) |
 | 2 | 인자나 입력 오류. 실행하지 않음(`run`의 lint 위반 포함, `lint`의 서비스 0개·읽기 실패 포함) |
 | 3 | 판정 불가(도구 없음·버전 다름, 시간 초과, 보고 없음·불일치, 연결 실패, 단언 없는 요청, 요청 수 불일치) |
-| 4 | 결과를 저장하지 못함 |
+| 4 | 결과나 기록을 저장하지 못함 |
 
 `go run`은 0이 아닌 종료 코드를 모두 1로 바꾸므로 코드를 구분하려면 빌드한 파일로 실행함
+
+## 실행 기록
+
+`run`은 Hurl을 실행한 뒤 `<out>/spans.jsonl`에 `record.Span`(`bot-record` v0.1.1) 한 줄을 덧붙임(권한 0600). OTLP 전송은 아직 없음
+
+| 속성 | 값 |
+|---|---|
+| `bot.id` | `deploy-verify` |
+| `bot.version`, `bot.trigger`, `bot.data_scope` | 같은 이름의 인자 값 |
+| `bot.task_key` | `<service>@<target_version>`. 같은 배포를 다시 확인하면 같은 값 |
+| `bot.execution_status` | 통과·실패는 `success`, 판정 불가(시간 초과 포함)는 `undecidable` |
+| `bot.expected_source` | `meta.yaml`의 `expected_source` |
+| `bot.rule_version` | `suite_digest` |
+| `bot.latency_ms` | 실행 시간 |
+| `bot.deploy_check.service` | 대상 서비스 |
+| `bot.deploy_check.target_version` | `--target-version`. 호출한 쪽이 준 값이며 응답에서 읽지 않음 |
+| `bot.deploy_check.verdict` | `pass`, `fail`, `undecidable` |
+| `bot.deploy_check.reason` | 판정 불가일 때만 |
+
+- 응답 값, 실패 문구, 대상 주소는 span에 넣지 않음
+- 인자 오류처럼 실행 전에 거부한 호출은 span을 남기지 않음
 
 ## 권한 경계
 
@@ -147,7 +173,8 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 
 ## 다른 저장소와 연결
 
-- `bot-record`: 실행마다 `record.Span`(`bot.expected_source` 포함)을 남기고 봇 ID를 `reconcile` 기대 목록에 등록한다
+- `bot-record`: 실행마다 `record.Span`(`bot.expected_source` 포함)을 남긴다
+- `bot-runtime`: 봇 정의 `bots/deploy-verify/bot.yaml`을 등록한다. `reconcile` 기대 목록은 런타임이 정의에서 만든다(bot-loop/bot-runtime#30)
 - `bot-approval`: promote 제안을 `record.ProposedAction`으로 넘긴다. 승인자 재확인, 커밋 SHA 고정, 만료는 게이트가, 1회 실행은 bot-guard가 맡는다
 - `bot-guard`: 승인된 promote를 실행하는 쪽. deploy-check는 promote 토큰을 갖지 않는다
 
@@ -171,6 +198,7 @@ go test -race -tags hurl ./run/...   # Hurl 8.1.0 필요. CI `hurl` job도 실�
 - `deploycheck lint`: Hurl 문법 전체와 대조하지 않음. 허용 범위 밖의 올바른 Hurl 파일은 `syntax` 위반이 됨
 - `deploycheck expect-guard`: 승인 조건은 가짜 API로, API 응답 해석과 페이지 넘김은 `httptest`로, 변경 읽기는 임시 git 저장소로 확인함. 실제 GitHub에서는 라벨이 없는 PR의 거부와 `expect/` 변경이 없는 PR의 통과만 로컬에서 확인함
 - `deploycheck expect-guard`: 실제 라벨을 단 PR의 승인, 워크플로 `GITHUB_TOKEN`의 활동 API 읽기, 포크 PR은 확인하지 않음
+- 실행 기록: 가짜 Hurl 테스트로 저장 순서와 실패를 확인함. Hurl 8.1.0(macOS arm64)으로 데모 서비스에 부록 기대값 초안을 실행해 통과(`success`)와 연결 거부(`undecidable`)의 span 두 줄을 확인함. span 생성·검사 실패(종료 코드 4)는 단위 테스트로만 확인함. 명령에서 만드는 입력이 없음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. 모르는 이름이면 가능한 이름을 출력하고 종료함

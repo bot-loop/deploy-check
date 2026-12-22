@@ -52,8 +52,19 @@ func invoke(args ...string) call {
 	return call{code, stdout.String(), stderr.String()}
 }
 
+var recordArgs = []string{"--target-version", "v2", "--bot-version", "0.1.0", "--trigger", "human", "--data-scope", "internal"}
+
 func runArgs(hurlPath, out string) []string {
-	return []string{"--suite", passSuite, "--target", "http://127.0.0.1:1", "--hurl", hurlPath, "--out", out}
+	return append([]string{"--suite", passSuite, "--target", "http://127.0.0.1:1", "--hurl", hurlPath, "--out", out}, recordArgs...)
+}
+
+func readSpans(t *testing.T, out string) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(out, "spans.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
 func readResult(t *testing.T, out string) string {
@@ -96,8 +107,14 @@ func TestRunCommandExitCodes(t *testing.T) {
 					t.Errorf("stdout = %q, want %q", got.stdout, want)
 				}
 			}
-			if res := readResult(t, out); !strings.Contains(res, `"verdict": "`+tc.verdict+`"`) {
+			res := readResult(t, out)
+			if !strings.Contains(res, `"verdict": "`+tc.verdict+`"`) || !strings.Contains(res, `"target_version": "v2"`) {
 				t.Errorf("result = %s", res)
+			}
+			spans := readSpans(t, out)
+			if len(spans) != 1 || !strings.Contains(spans[0], `"bot.deploy_check.verdict":"`+tc.verdict+`"`) ||
+				!strings.Contains(spans[0], `"bot.task_key":"pass@v2"`) {
+				t.Errorf("spans = %v", spans)
 			}
 		})
 	}
@@ -105,20 +122,70 @@ func TestRunCommandExitCodes(t *testing.T) {
 
 func TestRunCommandUsage(t *testing.T) {
 	out := t.TempDir()
-	for name, args := range map[string][]string{
-		"unknown flag":   {"--nope"},
-		"extra argument": {"--suite", passSuite, "--target", "http://127.0.0.1:1", "--out", out, "extra"},
-		"no suite":       {"--target", "http://127.0.0.1:1", "--out", out},
-		"no target":      {"--suite", passSuite, "--out", out},
-		"bad target":     {"--suite", passSuite, "--target", "127.0.0.1:1", "--out", out},
-		"zero timeout":   {"--suite", passSuite, "--target", "http://127.0.0.1:1", "--out", out, "--timeout", "0s"},
-	} {
-		if got := invoke(args...); got.code != exitUsage || got.stderr == "" {
+	ran := filepath.Join(t.TempDir(), "ran")
+	hurl := fakeHurl(t, passReport, "0", "touch "+ran)
+	valid := runArgs(hurl, out)
+	// with는 valid 뒤에 플래그를 덧붙인다. 같은 플래그는 뒤의 값이 이긴다.
+	with := func(extra ...string) []string { return append(append([]string{}, valid...), extra...) }
+	cases := map[string]struct {
+		args []string
+		want string
+	}{
+		"unknown flag":      {with("--nope"), "-nope"},
+		"extra argument":    {with("extra"), `"extra"`},
+		"no suite":          {with("--suite", ""), "--suite"},
+		"no target":         {with("--target", ""), "--target"},
+		"bad target":        {with("--target", "127.0.0.1:1"), "target"},
+		"zero timeout":      {with("--timeout", "0s"), "timeout"},
+		"bad trigger":       {with("--trigger", "cron"), "--trigger"},
+		"no bot version":    {with("--bot-version", ""), "--bot-version"},
+		"no target version": {with("--target-version", ""), "--target-version"},
+		"no data scope":     {with("--data-scope", ""), "--data-scope"},
+	}
+	for name, tc := range cases {
+		if got := invoke(tc.args...); got.code != exitUsage || !strings.Contains(got.stderr, tc.want) {
 			t.Errorf("%s: code = %d, stderr = %q", name, got.code, got.stderr)
 		}
-		if _, err := os.Stat(filepath.Join(out, "result.json")); !os.IsNotExist(err) {
-			t.Errorf("%s: result written (%v)", name, err)
+		assertNothingRan(t, out, ran)
+	}
+}
+
+// assertNothingRan은 Hurl을 실행하지 않았고 결과와 기록이 없는지 본다.
+func assertNothingRan(t *testing.T, out, ran string) {
+	t.Helper()
+	for _, path := range []string{ran, filepath.Join(out, "result.json"), filepath.Join(out, "spans.jsonl")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s exists (%v)", path, err)
 		}
+	}
+}
+
+func TestRunCommandRejectsCustomerScope(t *testing.T) {
+	out := t.TempDir()
+	ran := filepath.Join(t.TempDir(), "ran")
+	got := invoke(append(runArgs(fakeHurl(t, passReport, "0", "touch "+ran), out), "--data-scope", "customer")...)
+	if got.code != exitUsage || !strings.Contains(got.stderr, "--data-scope") {
+		t.Fatalf("code = %d, stderr = %s", got.code, got.stderr)
+	}
+	assertNothingRan(t, out, ran)
+}
+
+func TestRunCommandSpanWriteFailure(t *testing.T) {
+	out := t.TempDir()
+	if err := os.Mkdir(filepath.Join(out, "spans.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got := invoke(runArgs(fakeHurl(t, passReport, "0", ""), out)...)
+	if got.code != exitRecord || !strings.Contains(got.stderr, "spans.jsonl") {
+		t.Fatalf("code = %d, stderr = %s", got.code, got.stderr)
+	}
+	entries, err := os.ReadDir(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// result.json도 임시 파일도 남지 않는다.
+	if len(entries) != 1 {
+		t.Fatalf("entries = %v", entries)
 	}
 }
 
@@ -127,7 +194,7 @@ func TestRunCommandRemovesStaleResult(t *testing.T) {
 	if got := invoke(runArgs(fakeHurl(t, passReport, "0", ""), out)...); got.code != exitPass {
 		t.Fatalf("code = %d, stderr = %s", got.code, got.stderr)
 	}
-	got := invoke("--suite", t.TempDir(), "--target", "http://127.0.0.1:1", "--out", out)
+	got := invoke(append(runArgs(fakeHurl(t, passReport, "0", ""), out), "--suite", t.TempDir())...)
 	if got.code != exitUsage {
 		t.Fatalf("code = %d, stderr = %s", got.code, got.stderr)
 	}
@@ -163,8 +230,8 @@ func TestRunCommandCannotWriteResult(t *testing.T) {
 func TestRunCommandRejectsLintViolation(t *testing.T) {
 	out := t.TempDir()
 	ran := filepath.Join(t.TempDir(), "ran")
-	got := invoke("--suite", "../../suite/testdata/violations/option/svc", "--target", "http://127.0.0.1:1",
-		"--hurl", fakeHurl(t, passReport, "0", "touch "+ran), "--out", out)
+	got := invoke(append(runArgs(fakeHurl(t, passReport, "0", "touch "+ran), out),
+		"--suite", "../../suite/testdata/violations/option/svc")...)
 	if got.code != exitUsage || !strings.Contains(got.stderr, "\nsvc/skip.hurl:3: option: ") {
 		t.Fatalf("code = %d, stderr = %s", got.code, got.stderr)
 	}

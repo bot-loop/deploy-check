@@ -19,7 +19,9 @@ const (
 	exitRecord      = 4 // 결과나 기록을 저장하지 못함
 )
 
-const usage = `usage: deploycheck run --suite expect/<service> --target <url> [--hurl hurl] [--out out] [--timeout 2m]
+const usage = `usage: deploycheck run --suite expect/<service> --target <url> --target-version <version>
+                       --bot-version <version> --trigger <human|schedule|interject|bot> --data-scope internal
+                       [--hurl hurl] [--out out] [--timeout 2m]
        deploycheck lint [--root expect]
        deploycheck expect-guard --repo <owner/name> --pr <number> --head <sha> [--base HEAD] [--root expect] [--summary <file>]`
 
