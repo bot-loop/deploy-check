@@ -29,9 +29,11 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`, `lint`, `expect-guard`, `mutate`만 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`, `job`, `lint`, `expect-guard`, `mutate`만 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 JSON Lines 저장 | 있음 |
-| `run/` | Hurl 실행과 보고 판정 | 있음 |
+| `run/` | Hurl 실행, 보고 판정, 대상 버전 확인 | 있음 |
+| `runid/` | 실행 id | 있음 |
+| `job/` | 확인 Job 생성, 대기, 결과 수집, 삭제 | 있음 |
 | `suite/` | 기대값 디렉터리 읽기와 lint | 있음 |
 | `mutate/` | 돌연변이 거짓 통과율 측정 | 있음 |
 | `guard/` | 기대값 변경의 승인 확인과 약해진 단언 표시 | 있음 |
@@ -41,7 +43,7 @@
 | `expect/` | 서비스별 기대값 Hurl 파일(사람만 수정) | 계획 |
 | `demo/` | 로컬 확인용 데모 서비스와 돌연변이 스위치 | 있음 |
 | `cmd/demo/` | 데모 서비스 실행 파일 | 있음 |
-| `deploy/` | kind·Kubernetes Job 매니페스트 | 계획 |
+| `deploy/` | Job·권한 매니페스트, 이미지, [kind 사용법](deploy/kind/README.md) | 있음 |
 | `docs/` | 설계 메모, 측정 결과 | [v0.1 계약](docs/design/v0.1.md), [v0.2 계약](docs/design/v0.2.md)만 있음 |
 
 ## 기대값 형식
@@ -111,8 +113,12 @@ PR 커밋을 받아 둔 git 저장소의 루트에서 실행함. CI 워크플로
 go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 "${TMPDIR:-/tmp}/deploycheck" run --suite expect/<service> --target <url> \
   --target-version <버전> --bot-version <버전> --trigger <human|schedule|interject|bot> --data-scope internal \
-  [--hurl hurl] [--out out] [--timeout 2m]
+  [--hurl hurl] [--out out] [--timeout 2m] \
+  [--version-path <경로> --version-header <헤더> [--version-wait 1m]] [--run-id <16진 16자>] [--result-line]
 ```
+
+- `--version-path`와 `--version-header`를 함께 주면 실행 전에 대상이 `--target-version`을 연속 3번 응답할 때까지 `--version-wait`만큼 기다리고, 실행 뒤에 한 번 더 확인함. 어긋나면 판정 불가(`version_mismatch`), 모두 맞으면 `version_checked: true`
+- `--result-line`은 표준 출력에 `deploycheck-result: <JSON 한 줄>`만 씀. 1MiB를 넘으면 쓰지 않고 종료 코드 4
 
 - `--target-version`, `--bot-version`, `--trigger`, `--data-scope`는 필수. `--data-scope`는 `internal`만 받음. 실패 문구에 응답 값이 들어가므로 고객 데이터 대상은 실행하지 않음
 - Hurl 8.1.0만 판정함. 다른 버전은 판정 불가. 설치는 [Hurl 설치 문서](https://github.com/Orange-OpenSource/hurl/blob/8.1.0/docs/installation.md)를 따름
@@ -137,9 +143,26 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 
 `go run`은 0이 아닌 종료 코드를 모두 1로 바꾸므로 코드를 구분하려면 빌드한 파일로 실행함
 
+## Kubernetes Job으로 실행
+
+```sh
+deploycheck job --service <이름> --version <버전> --image <이미지> --target <클러스터 안 주소> \
+  --version-path <경로> --version-header <헤더> \
+  --bot-version <버전> --trigger <human|schedule|interject|bot> --data-scope internal \
+  [--version-wait 5m] [--timeout 2m] [--namespace deploy-check] [--context <이름>] [--kubeconfig <파일>] [--out out]
+```
+
+- `deploy/rbac.yaml`을 먼저 적용함. 로컬 실행 순서는 [kind 사용법](deploy/kind/README.md)
+- 클러스터 밖에서는 `--context`가 필수. 안에서는 Pod의 ServiceAccount를 쓰고 `--context`, `--kubeconfig`를 거부함
+- `--image`는 `latest`가 아닌 태그나 다이제스트가 있어야 함. 이미지는 `deploy/Dockerfile`로 만들고 `/expect/<service>`에 기대값을 담음
+- Job 이름은 `dc-<run_id>`. Pod 로그의 결과 줄을 읽고 요청한 실행의 것인지, 컨테이너 종료 코드와 맞는지 대조함
+- 수집이 끝나거나 취소되거나 실패하면 Job과 Pod을 지움. 삭제에 실패하면 판정은 그대로 두고 `cleanup_error`를 남기며 600초 뒤 TTL이 지움
+- 판정 불가 이유: `job_create`, `job_api`, `job_timeout`, `job_pod`, `job_result`, `version_mismatch`, `cancelled`
+- 종료 코드는 `run`과 같음
+
 ## 실행 기록
 
-`run`은 Hurl을 실행한 뒤 `<out>/spans.jsonl`에 `record.Span`(`bot-record` v0.1.1) 한 줄을 덧붙임(권한 0600). OTLP 전송은 아직 없음
+`run`과 `job`은 실행한 뒤 `<out>/spans.jsonl`에 `record.Span`(`bot-record` v0.1.1) 한 줄을 덧붙임(권한 0600). OTLP 전송은 아직 없음
 
 | 속성 | 값 |
 |---|---|
@@ -154,8 +177,13 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 | `bot.deploy_check.target_version` | `--target-version`. 호출한 쪽이 준 값이며 응답에서 읽지 않음 |
 | `bot.deploy_check.verdict` | `pass`, `fail`, `undecidable` |
 | `bot.deploy_check.reason` | 판정 불가일 때만 |
+| `bot.deploy_check.kind` | `expect` |
+| `bot.deploy_check.run_id` | 실행 id. `job`과 `run --run-id`만 |
+| `bot.deploy_check.version_checked` | 대상의 응답에서 버전을 확인했는지 |
+| `bot.deploy_check.cleanup` | Job을 지우지 못했을 때만 `failed` |
 
 - 응답 값, 실패 문구, 대상 주소는 span에 넣지 않음
+- Job이 결과를 내기 전에 끝난 판정 불가(`job_*`, 그때의 `cancelled`)는 기대값을 알 수 없어 `bot.expected_source`와 `bot.rule_version`이 없음
 - 인자 오류처럼 실행 전에 거부한 호출은 span을 남기지 않음
 
 ## 거짓 통과율 측정
@@ -206,9 +234,11 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 ```sh
 gofmt -l .
 go vet ./...
-golangci-lint run --build-tags hurl ./...
+go vet -tags kind ./...
+golangci-lint run --build-tags hurl,kind ./...
 go test -race ./...
 go test -race -tags hurl ./run/... ./mutate/...   # Hurl 8.1.0 필요. CI `hurl` job도 실행
+go test -race -v -tags kind ./job/...             # kind 클러스터 필요. CI `kind` job도 실행
 ```
 
 ## 확인한 것과 못 한 것
@@ -223,6 +253,8 @@ go test -race -tags hurl ./run/... ./mutate/...   # Hurl 8.1.0 필요. CI `hurl`
 - `deploycheck expect-guard`: 실제 라벨을 단 PR의 승인, 워크플로 `GITHUB_TOKEN`의 활동 API 읽기, 포크 PR은 확인하지 않음
 - 실행 기록: 가짜 Hurl 테스트로 저장 순서와 실패를 확인함. Hurl 8.1.0(macOS arm64)으로 데모 서비스에 부록 기대값 초안을 실행해 통과(`success`)와 연결 거부(`undecidable`)의 span 두 줄을 확인함. span 생성·검사 실패(종료 코드 4)는 단위 테스트로만 확인함. 명령에서 만드는 입력이 없음
 - `deploycheck mutate`: 종료 코드와 집계는 가짜 `Runner`로 확인함. 태그 `hurl` 테스트 `TestHurlMeasure`가 Hurl 8.1.0으로 21개를 실행해 잡은 수 20, 놓친 수 1(`delay-time`, 테스트용 세트가 일부러 놓침)을 확인함. 승인된 `expect/demo`의 거짓 통과율은 아직 재지 않음(#6, #7)
+- `deploycheck job`: Job·Role 매니페스트는 client-go 타입으로 엄격하게 읽어 확인하고, 판정 규칙은 가짜 API 서버와 fake 클라이언트로 확인함. kind에서는 태그 `kind` 테스트 3개(통과, 버전 불일치, 다른 네임스페이스 거부)를 CI `kind` job이 실행함
+- `deploycheck job`: 운영 클러스터의 admission 정책, 레지스트리 인증, NetworkPolicy, 로드 밸런서 뒤 모든 Pod의 버전, 1MiB에 가까운 결과 줄의 Pod 로그는 확인하지 않음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. 모르는 이름이면 가능한 이름을 출력하고 종료함

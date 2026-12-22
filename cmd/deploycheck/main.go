@@ -22,6 +22,11 @@ const (
 const usage = `usage: deploycheck run --suite expect/<service> --target <url> --target-version <version>
                        --bot-version <version> --trigger <human|schedule|interject|bot> --data-scope internal
                        [--hurl hurl] [--out out] [--timeout 2m]
+                       [--version-path <path> --version-header <name> [--version-wait 1m]] [--run-id <id>] [--result-line]
+       deploycheck job --service <name> --version <version> --image <image> --target <url>
+                       --version-path <path> --version-header <name> --bot-version <version>
+                       --trigger <human|schedule|interject|bot> --data-scope internal [--version-wait 5m]
+                       [--timeout 2m] [--namespace deploy-check] [--context <name>] [--kubeconfig <file>] [--out out]
        deploycheck lint [--root expect]
        deploycheck expect-guard --repo <owner/name> --pr <number> --head <sha> [--base HEAD] [--root expect] [--summary <file>]
        deploycheck mutate --suite expect/demo --out <file> --note <text> [--hurl hurl]`
@@ -38,6 +43,8 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		switch args[0] {
 		case "run":
 			return runCommand(ctx, args[1:], stdout, stderr)
+		case "job":
+			return jobCommand(ctx, args[1:], stdout, stderr)
 		case "lint":
 			return lintCommand(ctx, args[1:], stdout, stderr)
 		case "expect-guard":

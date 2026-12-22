@@ -20,7 +20,7 @@ jobs:
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.15.0
-          args: --build-tags hurl
+          args: --build-tags hurl,kind
       - run: go test -race ./...
   hurl:
     runs-on: ubuntu-24.04
@@ -42,3 +42,37 @@ jobs:
           hurl --version
       - run: go vet -tags hurl ./...
       - run: go test -race -tags hurl ./run/... ./mutate/...
+  kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: kind 설치
+        run: go install sigs.k8s.io/kind@v0.33.0
+      - name: 이미지 만들기
+        run: |
+          ctx="$RUNNER_TEMP/image"
+          mkdir -p "$ctx"
+          CGO_ENABLED=0 go build -trimpath -o "$ctx/deploycheck" ./cmd/deploycheck
+          CGO_ENABLED=0 go build -trimpath -o "$ctx/demo" ./cmd/demo
+          cp -R mutate/testdata/suite "$ctx/expect"
+          docker build -t deploy-check:ci -f deploy/Dockerfile "$ctx"
+          docker build -t deploy-check-demo:ci -f deploy/kind/demo.Dockerfile "$ctx"
+      - name: 클러스터 준비
+        run: |
+          kind="$(go env GOPATH)/bin/kind"
+          "$kind" create cluster --config deploy/kind/cluster.yaml --wait 2m
+          "$kind" load docker-image deploy-check:ci deploy-check-demo:ci --name deploy-check
+          kubectl apply -f deploy/rbac.yaml -f deploy/kind/demo.yaml
+          kubectl -n demo rollout status deployment/demo --timeout 2m
+          token=$(kubectl create token deploycheck-runner -n deploy-check --duration 1h)
+          kubectl config set-credentials deploycheck-runner --token="$token" >/dev/null
+          kubectl config set-context deploycheck-runner --cluster kind-deploy-check --user deploycheck-runner
+      - run: go vet -tags kind ./...
+      - run: go test -race -v -tags kind ./job/...
+        env:
+          DEPLOYCHECK_KIND_CONTEXT: deploycheck-runner
+          DEPLOYCHECK_KIND_IMAGE: deploy-check:ci

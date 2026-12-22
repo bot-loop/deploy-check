@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/bot-loop/deploy-check/runid"
 )
 
 // Verdict는 실행이나 파일 하나의 판정이다.
@@ -34,6 +36,13 @@ const (
 	RuntimeError   Reason = "runtime_error"
 	NoAssert       Reason = "no_assert"
 	EntriesMissing Reason = "entries_missing"
+
+	VersionMismatch Reason = "version_mismatch"
+	JobCreate       Reason = "job_create"
+	JobAPI          Reason = "job_api"
+	JobTimeout      Reason = "job_timeout"
+	JobPod          Reason = "job_pod"
+	JobResult       Reason = "job_result"
 )
 
 const (
@@ -56,6 +65,9 @@ type Result struct {
 	Reason         Reason       `json:"reason,omitempty"` // Undecidable일 때만
 	Detail         string       `json:"detail,omitempty"`
 	Files          []FileResult `json:"files"`
+	RunID          runid.ID     `json:"run_id,omitempty"`
+	VersionChecked bool         `json:"version_checked"`         // 대상의 응답에서 버전을 확인함
+	CleanupError   string       `json:"cleanup_error,omitempty"` // Job을 지우지 못한 이유
 }
 
 // FileResult는 .hurl 파일 하나의 판정이다.

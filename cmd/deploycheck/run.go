@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,13 +11,16 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bot-loop/deploy-check/job"
 	"github.com/bot-loop/deploy-check/run"
+	"github.com/bot-loop/deploy-check/runid"
 	"github.com/bot-loop/deploy-check/runrecord"
 )
 
 func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var c run.Config
 	var rec runrecord.Run
+	var probe run.Probe
 	fs := flag.NewFlagSet("deploycheck run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.Suite, "suite", "", "expectation directory, expect/<service> (required)")
@@ -28,6 +32,11 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	fs.StringVar(&rec.BotVersion, "bot-version", "", "version of this bot (required)")
 	fs.StringVar(&rec.Trigger, "trigger", "", "human, schedule, interject or bot (required)")
 	fs.StringVar(&rec.DataScope, "data-scope", "", "data at the target, internal only (required)")
+	fs.StringVar(&probe.Path, "version-path", "", "path that reports the deployed version")
+	fs.StringVar(&probe.Header, "version-header", "", "response header that carries the version")
+	fs.DurationVar(&probe.Wait, "version-wait", time.Minute, "limit for waiting for --target-version")
+	id := fs.String("run-id", "", "run id, 16 lowercase hex digits")
+	resultLine := fs.Bool("result-line", false, "print only the result as one JSON line")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -48,6 +57,22 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if err := runrecord.Check(rec); err != nil {
 		return fail(exitUsage, err)
 	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if set["version-path"] != set["version-header"] || (set["version-wait"] && !set["version-path"]) {
+		return fail(exitUsage, errors.New("--version-path and --version-header must be given together"))
+	}
+	if set["version-path"] {
+		probe.Want = rec.TargetVersion
+		c.Probe = &probe
+	}
+	if set["run-id"] {
+		parsed, err := runid.Parse(*id)
+		if err != nil {
+			return fail(exitUsage, err)
+		}
+		c.RunID = parsed
+	}
 
 	res, err := run.Run(ctx, c)
 	if errors.Is(err, run.ErrInput) {
@@ -57,12 +82,22 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return fail(exitRecord, err)
 	}
 	res.TargetVersion = rec.TargetVersion
-	printResult(stdout, res)
+	if *resultLine {
+		if err := printResultLine(stdout, res); err != nil {
+			return fail(exitRecord, err)
+		}
+	} else {
+		printResult(stdout, res)
+	}
 	rec.Result = res
 	if err := save(*out, rec); err != nil {
 		return fail(exitRecord, err)
 	}
-	switch res.Verdict {
+	return exitCode(res.Verdict)
+}
+
+func exitCode(v run.Verdict) int {
+	switch v {
 	case run.Pass:
 		return exitPass
 	case run.Fail:
@@ -70,6 +105,22 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	default:
 		return exitUndecidable
 	}
+}
+
+const maxResultLine = 1 << 20
+
+// printResultLine은 job 명령이 Pod 로그에서 읽는 한 줄을 쓴다. JSON 안의 줄바꿈은 이스케이프된다.
+func printResultLine(w io.Writer, res run.Result) error {
+	data, err := json.Marshal(res)
+	if err != nil {
+		return err
+	}
+	line := job.ResultPrefix + string(data) + "\n"
+	if len(line) > maxResultLine {
+		return fmt.Errorf("결과 줄이 %d바이트를 넘음", maxResultLine)
+	}
+	_, err = io.WriteString(w, line)
+	return err
 }
 
 // save는 span을 남긴 실행만 result.json을 갖게 한다.
