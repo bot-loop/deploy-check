@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/bot-loop/deploy-check/run"
+	"github.com/bot-loop/deploy-check/runrecord"
 )
 
 const passSuite = "../../run/testdata/suite/pass"
@@ -174,6 +175,19 @@ func TestRunCommandRejectsCustomerScope(t *testing.T) {
 		t.Fatalf("code = %d, stderr = %s", got.code, got.stderr)
 	}
 	assertNothingRan(t, out, ran)
+}
+
+// span을 만들지 못한 실행은 결과 파일을 남기지 않는다.
+func TestSaveRejectsInvalidSpan(t *testing.T) {
+	dir := t.TempDir()
+	err := save(dir, runrecord.Run{})
+	entries, rerr := os.ReadDir(dir)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if err == nil || len(entries) != 0 {
+		t.Errorf("err = %v, entries = %v", err, entries)
+	}
 }
 
 func TestRunCommandSpanWriteFailure(t *testing.T) {

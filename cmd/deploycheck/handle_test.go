@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,8 +14,16 @@ import (
 	"strings"
 	"testing"
 
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/scheme"
+
 	"github.com/bot-loop/deploy-check/deployverify"
+	"github.com/bot-loop/deploy-check/job"
 	"github.com/bot-loop/deploy-check/run"
+	"github.com/bot-loop/deploy-check/runid"
+	"github.com/bot-loop/deploy-check/runrecord"
 	"github.com/bot-loop/deploy-check/suspects"
 )
 
@@ -134,6 +143,119 @@ func TestHandleCommandUnreadable(t *testing.T) {
 	got := e.invoke("--event", filepath.Join(t.TempDir(), "none"))
 	if _, err := os.Stat(demo); got.code != 3 || e.kube != 0 || !os.IsNotExist(err) {
 		t.Errorf("got = %+v, kube = %d, stat = %v", got, e.kube, err)
+	}
+}
+
+// failingJobServer는 만든 Job이 failed 파일의 실패로 끝난 것처럼 응답하는 클러스터다.
+func failingJobServer(t *testing.T, failed string) string {
+	t.Helper()
+	var created batchv1.Job
+	flags := map[string]string{}
+	return kubeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		reply := func(v any) {
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(v); err != nil {
+				t.Error(err)
+			}
+		}
+		switch {
+		case r.Method == http.MethodPost:
+			body, err := io.ReadAll(r.Body)
+			if err == nil {
+				// 클라이언트는 내장 리소스를 protobuf로 보낸다.
+				_, _, err = scheme.Codecs.UniversalDeserializer().Decode(body, nil, &created)
+			}
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			args := created.Spec.Template.Spec.Containers[0].Args
+			for i := range len(args) - 1 {
+				flags[args[i]] = args[i+1]
+			}
+			created.TypeMeta = metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			if err := json.NewEncoder(w).Encode(created); err != nil {
+				t.Error(err)
+			}
+		case r.Method == http.MethodDelete:
+			reply(metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess})
+		case strings.HasSuffix(r.URL.Path, "/log"):
+			data, err := json.Marshal(run.Result{
+				SchemaVersion: 1, RunID: runid.ID(flags["--run-id"]), Service: "demo", Target: flags["--target"],
+				TargetVersion: flags["--target-version"], SuiteDigest: "sha256:0", ExpectedSource: "human", Verdict: run.Fail,
+				Files: []run.FileResult{{Name: failed, Verdict: run.Fail}},
+			})
+			if err != nil {
+				t.Error(err)
+			}
+			_, _ = fmt.Fprintf(w, "%s%s\n", job.ResultPrefix, data)
+		case strings.HasSuffix(r.URL.Path, "/pods"):
+			reply(corev1.PodList{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"},
+				Items: []corev1.Pod{{
+					ObjectMeta: metav1.ObjectMeta{Name: "dc-pod"},
+					Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+						Name: "deploycheck", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1}},
+					}}},
+				}},
+			})
+		default:
+			done := created.DeepCopy()
+			done.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+			reply(done)
+		}
+	})
+}
+
+// 명령이 만든 처리기는 실패한 서비스의 관련 PR을 <out>의 이전 통과부터 계산해 저장한다.
+func TestHandleCommandSavesSuspects(t *testing.T) {
+	e := newHandleEnv(t)
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/repos/example/demo/"):
+			suspectAPI(w, r)
+		case strings.Contains(r.URL.Path, "orders"):
+			_, _ = fmt.Fprint(w, "image: {tag: v1}\n")
+		default:
+			tag := "v2"
+			if strings.HasPrefix(r.URL.Query().Get("ref"), "a") {
+				tag = "v1"
+			}
+			_, _ = fmt.Fprintf(w, "images:\n- {name: ghcr.io/example/demo, newTag: %s}\n", tag)
+		}
+	}))
+	t.Cleanup(gh.Close)
+	e.env["GITHUB_API_URL"] = gh.URL
+	// v1이 통과한 기록만 남긴다. handle은 result.json을 지우고 spans.jsonl은 둔다.
+	if err := save(filepath.Join(e.out, "demo"), runrecord.Run{
+		BotVersion: "0.2.0", Trigger: "bot", DataScope: "internal", TargetVersion: "v1",
+		Result: run.Result{
+			SchemaVersion: 1, Service: "demo", TargetVersion: "v1", Verdict: run.Pass,
+			SuiteDigest: "sha256:0", ExpectedSource: "human",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := e.invoke("--rules", "../../deploy/targets.example.yaml",
+		"--kubeconfig", failingJobServer(t, "items.hurl"))
+	if got.code != exitFail {
+		t.Fatalf("got = %+v", got)
+	}
+	data, err := os.ReadFile(filepath.Join(e.out, "demo", suspectsFile))
+	if err != nil {
+		t.Fatalf("%v\n%+v", err, got)
+	}
+	var report suspects.Report
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Reason != "" || report.From != "v1" || report.To != "v2" || len(report.PullRequests) != 2 ||
+		report.PullRequests[0].Number != 9 {
+		t.Errorf("report = %s", data)
 	}
 }
 

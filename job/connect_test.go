@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"k8s.io/client-go/rest"
+
 	"github.com/bot-loop/deploy-check/run"
 )
 
@@ -64,5 +66,38 @@ func TestConnectInCluster(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_PORT", "1")
 	if _, err := Connect("", "named"); !errors.Is(err, run.ErrInput) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func stubInCluster(t *testing.T, config *rest.Config, err error) {
+	t.Helper()
+	original := inClusterConfig
+	inClusterConfig = func() (*rest.Config, error) { return config, err }
+	t.Cleanup(func() { inClusterConfig = original })
+}
+
+func TestRestConfigInClusterRejectsFlags(t *testing.T) {
+	stubInCluster(t, &rest.Config{}, nil)
+	for name, args := range map[string][2]string{
+		"kubeconfig": {writeKubeconfig(t), ""},
+		"context":    {"", "named"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if config, err := restConfig(args[0], args[1]); err == nil || config != nil {
+				t.Errorf("config = %v, err = %v", config, err)
+			}
+		})
+	}
+	if _, err := restConfig("", ""); err != nil {
+		t.Errorf("err = %v", err)
+	}
+}
+
+// 클러스터 안인지 확인하지 못한 오류는 kubeconfig로 넘어가지 않는다.
+func TestRestConfigInClusterError(t *testing.T) {
+	broken := errors.New("token unreadable")
+	stubInCluster(t, nil, broken)
+	if config, err := restConfig(writeKubeconfig(t), "named"); !errors.Is(err, broken) || config != nil {
+		t.Errorf("config = %v, err = %v", config, err)
 	}
 }

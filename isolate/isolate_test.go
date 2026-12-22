@@ -54,6 +54,8 @@ func fakeTarget(mode string, args []string) int {
 		listening = "listening 10.0.0.1:80"
 	case "unspecified":
 		listening = "listening 0.0.0.0:80"
+	case "port-zero":
+		listening = "listening 127.0.0.1:0"
 	case "ignore-term":
 		if err := os.WriteFile(args[0], []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
 			return 1
@@ -230,7 +232,7 @@ func TestIsolateTargetStart(t *testing.T) {
 }
 
 func TestIsolateRejectsNonLoopbackAddress(t *testing.T) {
-	for _, mode := range []string{"non-loopback", "unspecified"} {
+	for _, mode := range []string{"non-loopback", "unspecified", "port-zero"} {
 		t.Run(mode, func(t *testing.T) { assertTargetStart(t, config("", mode)) })
 	}
 }
