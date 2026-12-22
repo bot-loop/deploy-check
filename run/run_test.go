@@ -241,3 +241,24 @@ func TestRunRejectsInput(t *testing.T) {
 		}
 	}
 }
+
+func TestRunRecordsSuite(t *testing.T) {
+	res := runOK(t, config(fakeHurl(t, HurlVersion, writeReport(t, "pass"))))
+	wantJudged(t, res, Pass, "")
+	if !strings.HasPrefix(res.SuiteDigest, "sha256:") || res.ExpectedSource != "human" || res.Files[0].DeclaredRequests != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+}
+
+func TestRunRejectsLintViolation(t *testing.T) {
+	ran := filepath.Join(t.TempDir(), "ran")
+	c := config(fakeHurl(t, HurlVersion, "touch "+ran))
+	c.Suite = "../suite/testdata/violations/option/svc"
+	_, err := Run(context.Background(), c)
+	if !errors.Is(err, ErrInput) || !strings.Contains(err.Error(), "svc/skip.hurl:3: option: ") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(ran); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("hurl ran: %v", err)
+	}
+}

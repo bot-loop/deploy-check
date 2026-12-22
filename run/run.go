@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/bot-loop/deploy-check/suite"
 )
 
 // HurlVersion은 판정하는 Hurl 버전이다. 보고서 형식이 버전에 묶여 있어 다른 버전은 판정하지 않는다.
@@ -46,7 +48,7 @@ func Run(ctx context.Context, c Config) (Result, error) {
 	if c.Timeout <= 0 {
 		return Result{}, fmt.Errorf("%w: timeout은 0보다 커야 함", ErrInput)
 	}
-	files, err := suiteFiles(c.Suite)
+	expect, err := loadSuite(c.Suite)
 	if err != nil {
 		return Result{}, err
 	}
@@ -74,11 +76,13 @@ func Run(ctx context.Context, c Config) (Result, error) {
 	}
 
 	res := Result{
-		SchemaVersion: schemaVersion,
-		Service:       filepath.Base(suiteAbs),
-		Target:        target,
-		StartedAt:     time.Now().UTC(),
-		Files:         []FileResult{},
+		SchemaVersion:  schemaVersion,
+		Service:        filepath.Base(suiteAbs),
+		Target:         target,
+		SuiteDigest:    expect.Digest,
+		ExpectedSource: expect.Meta.ExpectedSource,
+		StartedAt:      time.Now().UTC(),
+		Files:          []FileResult{},
 	}
 	h := hurl{
 		path:  c.HurlPath,
@@ -94,7 +98,7 @@ func Run(ctx context.Context, c Config) (Result, error) {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
-	out := h.run(ctx, runCtx, target, files)
+	out := h.run(ctx, runCtx, target, expect.Files)
 	res.HurlVersion = out.version
 	res.Verdict, res.Reason, res.Detail = out.judged.Verdict, out.judged.Reason, out.detail
 	if out.judged.Files != nil {
@@ -114,22 +118,20 @@ func parseTarget(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
-// suiteFiles는 dir 바로 아래의 .hurl 파일 이름을 이름순으로 돌려준다.
-func suiteFiles(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+// loadSuite는 lint를 통과한 기대값만 돌려준다.
+func loadSuite(dir string) (suite.Suite, error) {
+	s, violations, err := suite.Load(dir)
 	if err != nil {
-		return nil, fmt.Errorf("%w: suite: %w", ErrInput, err)
+		return suite.Suite{}, fmt.Errorf("%w: suite: %w", ErrInput, err)
 	}
-	var files []string
-	for _, e := range entries {
-		if !e.IsDir() && filepath.Ext(e.Name()) == ".hurl" {
-			files = append(files, e.Name())
+	if violations = append(violations, s.Lint()...); len(violations) > 0 {
+		var lines strings.Builder
+		for _, v := range violations {
+			lines.WriteString("\n" + v.String())
 		}
+		return suite.Suite{}, fmt.Errorf("%w: suite lint 위반 %d건%s", ErrInput, len(violations), lines.String())
 	}
-	if len(files) == 0 {
-		return nil, fmt.Errorf("%w: suite %q에 .hurl 파일이 없음", ErrInput, dir)
-	}
-	return files, nil
+	return s, nil
 }
 
 type hurl struct {
@@ -160,7 +162,7 @@ func interrupted(parent, runCtx context.Context) (Reason, bool) {
 	return "", false
 }
 
-func (h hurl) run(parent, runCtx context.Context, target string, files []string) outcome {
+func (h hurl) run(parent, runCtx context.Context, target string, files []suite.File) outcome {
 	path, err := exec.LookPath(h.path)
 	if err == nil {
 		path, err = filepath.Abs(path)
@@ -185,7 +187,7 @@ func (h hurl) run(parent, runCtx context.Context, target string, files []string)
 		"--report-json", h.reportDir, "--variable", "base_url=" + target,
 	}
 	for _, f := range files {
-		args = append(args, "./"+f)
+		args = append(args, "./"+f.Name)
 	}
 	var stderr tail
 	cmd := h.command(runCtx, path, &stderr, args...)

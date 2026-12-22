@@ -8,7 +8,7 @@ import (
 )
 
 func TestDispatchUsage(t *testing.T) {
-	for _, args := range [][]string{nil, {"lint"}, {"--suite", "x"}} {
+	for _, args := range [][]string{nil, {"nope"}, {"--suite", "x"}} {
 		var stdout, stderr bytes.Buffer
 		if code := dispatch(context.Background(), args, &stdout, &stderr); code != exitUsage {
 			t.Errorf("%q: code = %d", args, code)

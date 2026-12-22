@@ -33,6 +33,7 @@ const (
 	ReportMismatch Reason = "report_mismatch"
 	RuntimeError   Reason = "runtime_error"
 	NoAssert       Reason = "no_assert"
+	EntriesMissing Reason = "entries_missing"
 )
 
 const (
@@ -42,26 +43,29 @@ const (
 
 // Result는 result.json의 내용이다.
 type Result struct {
-	SchemaVersion int          `json:"schema_version"`
-	Service       string       `json:"service"`
-	Target        string       `json:"target"`
-	HurlVersion   string       `json:"hurl_version"` // 실제로 읽은 값. 못 읽었으면 ""
-	StartedAt     time.Time    `json:"started_at"`
-	FinishedAt    time.Time    `json:"finished_at"`
-	Verdict       Verdict      `json:"verdict"`
-	Reason        Reason       `json:"reason,omitempty"` // Undecidable일 때만
-	Detail        string       `json:"detail,omitempty"`
-	Files         []FileResult `json:"files"`
+	SchemaVersion  int          `json:"schema_version"`
+	Service        string       `json:"service"`
+	Target         string       `json:"target"`
+	SuiteDigest    string       `json:"suite_digest"`
+	ExpectedSource string       `json:"expected_source"`
+	HurlVersion    string       `json:"hurl_version"` // 실제로 읽은 값. 못 읽었으면 ""
+	StartedAt      time.Time    `json:"started_at"`
+	FinishedAt     time.Time    `json:"finished_at"`
+	Verdict        Verdict      `json:"verdict"`
+	Reason         Reason       `json:"reason,omitempty"` // Undecidable일 때만
+	Detail         string       `json:"detail,omitempty"`
+	Files          []FileResult `json:"files"`
 }
 
 // FileResult는 .hurl 파일 하나의 판정이다.
 type FileResult struct {
-	Name     string    `json:"name"`
-	Verdict  Verdict   `json:"verdict"`
-	Reason   Reason    `json:"reason,omitempty"`
-	Requests int       `json:"requests"` // 실행된 요청 수
-	Asserts  int       `json:"asserts"`
-	Failures []Failure `json:"failures,omitempty"`
+	Name             string    `json:"name"`
+	Verdict          Verdict   `json:"verdict"`
+	Reason           Reason    `json:"reason,omitempty"`
+	Requests         int       `json:"requests"`          // 실행된 요청 수
+	DeclaredRequests int       `json:"declared_requests"` // 파일에 적힌 요청 수
+	Asserts          int       `json:"asserts"`
+	Failures         []Failure `json:"failures,omitempty"`
 }
 
 // Failure는 실패한 단언 하나다.
