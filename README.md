@@ -276,7 +276,8 @@ requests:
 
 - 요청 이름은 `^[a-z0-9][a-z0-9-]{0,62}$`이고 중복 불가. `path`는 `/` 하나로 시작함
 - 메서드는 `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`. `GET`, `HEAD` 외의 요청은 `--allow-writes`가 있어야 보냄. 쓰기 비교는 버전마다 DB를 나눈 테스트 환경에서만 씀
-- `Authorization`, `Cookie`, `Host` 헤더는 거부함
+- `Host` 헤더와, 이름에 `auth`, `cookie`, `credential`, `jwt`, `key`, `passwd`, `password`, `secret`, `session`, `signature`, `token` 가운데 하나가 든 헤더는 거부함(대소문자 구분 없음). `Idempotency-Key`도 걸림
+- 비밀값 검사는 헤더 이름만 봄. 허용한 헤더의 값, `path`, `json`에 든 비밀값은 찾지 않음
 - 요청 하나의 상한은 30초, 응답 본문 1MiB, 응답 하나의 사실 20,000개. 리다이렉트를 따라가지 않고 프록시를 쓰지 않음
 
 | 순서 | 조건 | 요청의 판정 |
