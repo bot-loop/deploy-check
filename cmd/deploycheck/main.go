@@ -20,7 +20,8 @@ const (
 )
 
 const usage = `usage: deploycheck run --suite expect/<service> --target <url> [--hurl hurl] [--out out] [--timeout 2m]
-       deploycheck lint [--root expect]`
+       deploycheck lint [--root expect]
+       deploycheck expect-guard --repo <owner/name> --pr <number> --head <sha> [--base HEAD] [--root expect] [--summary <file>]`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -36,6 +37,8 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			return runCommand(ctx, args[1:], stdout, stderr)
 		case "lint":
 			return lintCommand(ctx, args[1:], stdout, stderr)
+		case "expect-guard":
+			return guardCommand(ctx, args[1:], stdout, stderr)
 		}
 	}
 	_, _ = fmt.Fprintln(stderr, usage)
