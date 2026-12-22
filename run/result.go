@@ -54,6 +54,10 @@ const (
 	LogRotated      Reason = "log_rotated"
 	LogUnreadable   Reason = "log_unreadable"
 	LogLimit        Reason = "log_limit"
+	NoPreviousPass  Reason = "no_previous_pass"
+	RangeNotAhead   Reason = "range_not_ahead"
+	RangeLimit      Reason = "range_limit"
+	GitHubAPI       Reason = "github_api"
 )
 
 const (

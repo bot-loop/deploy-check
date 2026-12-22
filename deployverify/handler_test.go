@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -56,7 +58,8 @@ func (f *files) ReadFile(_ context.Context, repo, path, sha string) ([]byte, err
 
 type jobs struct {
 	configs []job.Config
-	block   bool // 첫 실행을 context가 끝날 때까지 붙잡는다
+	verdict run.Verdict // 비면 pass
+	block   bool        // 첫 실행을 context가 끝날 때까지 붙잡는다
 }
 
 func (j *jobs) Run(ctx context.Context, c job.Config) (run.Result, error) {
@@ -65,6 +68,10 @@ func (j *jobs) Run(ctx context.Context, c job.Config) (run.Result, error) {
 		return run.Result{}, err
 	}
 	res := run.Result{RunID: c.RunID, Service: c.Service, TargetVersion: c.TargetVersion, Verdict: run.Pass}
+	if j.verdict != "" {
+		res.Verdict = j.verdict
+		res.Files = []run.FileResult{{Name: "items.hurl", Verdict: run.Fail}, {Name: "ok.hurl", Verdict: run.Pass}}
+	}
 	if j.block {
 		<-ctx.Done()
 		res.Verdict, res.Reason = run.Undecidable, run.Cancelled
@@ -277,5 +284,73 @@ func TestHandlerDeadlineKeepsRemaining(t *testing.T) {
 	if got.Verdict != run.Undecidable || got.Reason != run.Cancelled || got.TargetVersion != "v2" ||
 		got.RunID == "" || got.Target != "http://orders.orders.svc:8080" || got.ImageDigest != digest {
 		t.Errorf("result = %+v", got)
+	}
+}
+
+type lastPass struct{}
+
+func (lastPass) LastPass(string) (string, error) { return "v1", nil }
+
+// demo에만 source_repository를 둔다. api는 관련 PR 계산이 부르는 GitHub이다.
+func withSuspects(t *testing.T, s *setup, api http.HandlerFunc) {
+	t.Helper()
+	srv := httptest.NewServer(api)
+	t.Cleanup(srv.Close)
+	client, err := ghapi.New(srv.URL, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.handler.GitHub, s.handler.History = client, lastPass{}
+	s.handler.Rules.Repositories[0].Services[0].SourceRepository = "example/demo"
+	s.jobs.verdict = run.Fail
+}
+
+func TestHandlerSuspectErrorKeepsVerdict(t *testing.T) {
+	s := newSetup(t)
+	requests := 0
+	withSuspects(t, s, func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	out := s.handle(t)
+	if !slices.Equal(services(out.Results), []string{"demo", "orders"}) || out.Results[0].Verdict != run.Fail ||
+		out.Results[0].Reason != "" {
+		t.Fatalf("results = %+v", out.Results)
+	}
+	if len(out.Suspects) != 1 || requests != 1 || out.Suspects[0].Service != "demo" || out.Suspects[0].Err == nil ||
+		out.Suspects[0].Reason != run.GitHubAPI {
+		t.Errorf("suspects = %+v, requests = %d", out.Suspects, requests)
+	}
+}
+
+func TestHandlerSuspects(t *testing.T) {
+	identical := func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/example/demo/compare/v1...v2" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"status":"identical"}`)
+	}
+	s := newSetup(t)
+	withSuspects(t, s, identical)
+	out := s.handle(t)
+	if len(out.Suspects) != 1 || out.Suspects[0].Err != nil || out.Suspects[0].From != "v1" ||
+		out.Suspects[0].To != "v2" || out.Suspects[0].Repository != "example/demo" {
+		t.Errorf("suspects = %+v", out.Suspects)
+	}
+	for name, edit := range map[string]func(*setup){
+		"passed":        func(s *setup) { s.jobs.verdict = run.Pass },
+		"undecidable":   func(s *setup) { s.jobs.verdict = run.Undecidable },
+		"no_repository": func(s *setup) { s.handler.Rules.Repositories[0].Services[0].SourceRepository = "" },
+		"no_client":     func(s *setup) { s.handler.GitHub = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSetup(t)
+			withSuspects(t, s, identical)
+			edit(s)
+			if out := s.handle(t); len(out.Suspects) != 0 {
+				t.Errorf("suspects = %+v", out.Suspects)
+			}
+		})
 	}
 }

@@ -29,7 +29,7 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI | `run`, `job`, `handle`, `isolated`, `compare`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI | `run`, `job`, `handle`, `isolated`, `compare`, `suspects`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 JSON Lines 저장 | 있음 |
 | `run/` | Hurl 실행, 보고 판정, 대상 버전 확인 | 있음 |
 | `runid/` | 실행 id | 있음 |
@@ -37,6 +37,8 @@
 | `targets/` | 서비스 허용 목록, push 이벤트 해석, 버전 추출 | 있음 |
 | `deployverify/` | `task.v1` 처리기, contents API 파일 읽기 | 있음 |
 | `ghapi/` | 읽기 전용 GitHub 클라이언트 | 있음 |
+| `merged/` | 두 버전 사이의 병합된 PR 목록 | 있음 |
+| `suspects/` | 관련 PR 정렬, 알림 대상, 이전 통과 버전 | 있음 |
 | `rundb/` | 실행별 Postgres 논리 DB 생성, 삭제, 정리 | 있음 |
 | `isolate/` | DB 하나에 묶인 대상 프로그램의 확인 실행 | 있음 |
 | `internal/pgtest/` | 통합 테스트용 Postgres 컨테이너 | 있음 |
@@ -391,6 +393,33 @@ go test -race -tags hurl ./run/... ./mutate/...   # Hurl 8.1.0 필요. CI `hurl`
 go test -race -v -tags kind ./job/...             # kind 클러스터 필요. CI `kind` job도 실행
 ```
 
+## 관련 PR과 알림 대상
+
+```sh
+GITHUB_TOKEN=<읽기 토큰> deploycheck suspects --result out/result.json --repo <소유자/저장소> \
+  --bot-version <버전> --trigger <human|schedule|interject|bot> --data-scope internal \
+  [--from <ref>] [--to <ref>] [--spans <out>/spans.jsonl] [--rules <파일>] [--out out]
+```
+
+- 판정이 `fail`인 `result.json`만 받음. 알림은 보내지 않고 대상까지만 계산함
+- `--from`이 없으면 `--spans`(기본 `<out>/spans.jsonl`)에서 같은 서비스의 기대값 확인이 마지막으로 통과한 `target_version`. `--to`가 없으면 결과의 `target_version`
+- 버전이 커밋이나 태그 이름이어야 함. 다이제스트처럼 다른 값이면 `--from`과 `--to`를 줌
+- PR은 compare API의 커밋마다 연결된 병합 PR을 읽음. 커밋 제목의 `(#번호)`는 쓰지 않음
+- 정렬: 실패한 기대값 파일과 겹치는 수가 많은 것, 병합이 늦은 것, 번호가 큰 것 순
+- 겹침: PR의 파일이 `expect/<service>/<실패한 파일>`이거나 `suspect_paths[<실패한 파일>]`의 접두어로 시작함. PR 파일이 3,000개면 겹침 없음으로 처리하고 표준 오류에 남김
+- 대상은 정렬 순서의 작성자(중복 없음). 작성자가 봇이면 병합한 사람(`role: merger`), 그 사람도 봇이면 뺌
+- 결과는 `<out>/suspects.json`과 `spans.jsonl`. span에는 PR 번호와 개수만 넣음. `bot.rule_version`은 `--rules` 파일의 다이제스트, 없으면 빈 내용의 다이제스트
+- `handle`은 `source_repository`가 있는 서비스가 실패하면 같은 계산을 해 `<out>/<service>/suspects.json`을 남김. 계산에 실패해도 확인의 판정과 종료 코드는 그대로
+
+| 이유 | 조건 |
+|---|---|
+| `no_previous_pass` | 이전 통과가 없거나 `spans.jsonl`을 읽지 못함 |
+| `range_not_ahead` | `to`가 `from`보다 뒤이거나 갈라짐. 같으면 빈 목록 |
+| `range_limit` | 커밋 500개 초과 |
+| `github_api` | API 오류, 응답 잘림, 요청 제한. 일부만 읽은 목록은 내지 않음 |
+
+종료 코드는 대상이 정해지면 0, 위 이유가 있으면 3, 인자·입력 오류 2, 저장 실패 4
+
 ## 확인한 것과 못 한 것
 
 - 데모 서비스: `httptest`로 응답 7종과 돌연변이 21개를 확인함. 실행 파일은 `127.0.0.1` 임의 포트에서 띄워 응답과 SIGINT·SIGTERM 종료를 확인함
@@ -412,6 +441,8 @@ go test -race -v -tags kind ./job/...             # kind 클러스터 필요. CI
 - `deploycheck compare`: 실제 서비스에서 반복 3회가 잡음을 모두 찾는지, 순서가 매번 다른 배열, 세 버전이 DB를 함께 쓸 때의 쓰기 영향, TLS 대상은 확인하지 않음. 이름과 IP처럼 표기가 다른 같은 서버는 주소 검사가 알아내지 못함. 버전 확인(`version_mismatch`)은 하지 않음
 - 로그 종류 비교: `httptest`로 감싼 데모 서비스 셋에서 로그 5종을 하나씩 빼면 그 종류가 `missing`이고 같은 버전 셋은 차이 0건임을 확인함. 실행 파일 확인은 데모 서비스 셋(`DEMO_DROP_LOG=order_created`)에서 함
 - 로그 종류 비교: 실제 로그 수집기가 나눈 파일, `--log-settle`보다 늦게 쓰는 비동기 로그는 확인하지 않음. 비교 요청 외의 트래픽이나 주기 로그가 기존 둘에만 찍히면 `missing`이 됨. 새 버전에 보낸 요청이 연결 실패나 30초 상한으로 끝나 그 로그가 없어도 `missing`이 되고 전체 판정은 실패
+- `deploycheck suspects`: 정렬, 페이지 넘김, 봇 처리, 오류는 `httptest` 가짜 API로 확인함. 실제 GitHub에서는 이 저장소의 커밋 4개 범위(PR 4개, 겹침 1개)와 갈라진 브랜치(`range_not_ahead`)를 실행함. 비공개 저장소의 토큰 권한, 다른 브랜치를 거쳐 들어온 PR, 봇 PR, 3,000개 파일 PR은 실제로 확인하지 않음
+- `handle`의 관련 PR 계산: 처리기와 저장은 단위 테스트로 확인함. 실패한 Job에서 `suspects.json`까지 이어지는 명령 전체는 실행하지 않음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. `--log <파일>`을 주면 JSON Lines 로그를 덧붙이고 `DEMO_DROP_LOG`의 종류(`items_listed`, `item_viewed`, `item_not_found`, `order_created`, `order_rejected`) 하나를 쓰지 않음. 모르는 이름이면 가능한 이름을 출력하고 종료함

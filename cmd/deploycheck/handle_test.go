@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/bot-loop/deploy-check/deployverify"
 	"github.com/bot-loop/deploy-check/run"
+	"github.com/bot-loop/deploy-check/suspects"
 )
 
 type handleEnv struct {
@@ -154,7 +156,7 @@ func TestReportExitCode(t *testing.T) {
 			o.Results = append(o.Results, result(v))
 		}
 		var buf bytes.Buffer
-		if got := report(task, o, t.TempDir(), &buf, &buf); got != want {
+		if got := report(task, "", o, t.TempDir(), &buf, &buf); got != want {
 			t.Errorf("%v: code = %d, want %d\n%s", verdicts, got, want, buf.String())
 		}
 	}
@@ -165,7 +167,52 @@ func TestReportExitCode(t *testing.T) {
 	}
 	var buf bytes.Buffer
 	o := deployverify.Outcome{Results: []run.Result{result(run.Fail)}}
-	if got := report(task, o, file, &buf, &buf); got != exitRecord {
+	if got := report(task, "", o, file, &buf, &buf); got != exitRecord {
 		t.Errorf("code = %d\n%s", got, buf.String())
+	}
+}
+
+// demo의 Job 생성이 거부되면 판정 불가라 관련 PR을 계산하지 않는다. 이전 실행의 suspects.json은 지운다.
+func TestHandleCommandRemovesStaleSuspects(t *testing.T) {
+	e := newHandleEnv(t)
+	stale := filepath.Join(e.out, "demo", suspectsFile)
+	e.stale(t, "demo")
+	if err := os.WriteFile(stale, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := e.invoke("--rules", "../../deploy/targets.example.yaml")
+	if _, err := os.Stat(stale); !os.IsNotExist(err) || strings.Contains(got.stdout, "suspects:") {
+		t.Errorf("got = %+v, stat = %v", got, err)
+	}
+}
+
+func TestReportSavesSuspects(t *testing.T) {
+	task := deployverify.Task{BotVersion: "0.2.0", Trigger: "bot", DataScope: "internal"}
+	o := deployverify.Outcome{
+		Results: []run.Result{{Service: "demo", TargetVersion: "v2", Verdict: run.Fail, SuiteDigest: "sha256:0", ExpectedSource: "human"}},
+		Suspects: []deployverify.Suspects{{
+			Report: suspects.Report{Service: "demo", TargetVersion: "v2", Reason: run.GitHubAPI},
+			Err:    errors.New("500"),
+		}},
+	}
+	out := t.TempDir()
+	var buf bytes.Buffer
+	if got := report(task, ruleVersion(nil), o, out, &buf, &buf); got != exitFail {
+		t.Fatalf("code = %d\n%s", got, buf.String())
+	}
+	_, span := lastSpan(t, filepath.Join(out, "demo"))
+	data, err := os.ReadFile(filepath.Join(out, "demo", suspectsFile))
+	if err != nil || !strings.Contains(string(data), `"reason": "github_api"`) ||
+		span["bot.deploy_check.kind"] != "suspects" || !strings.Contains(buf.String(), "suspects: 500") {
+		t.Errorf("data = %s, span = %v, err = %v\n%s", data, span, err, buf.String())
+	}
+
+	// suspects.json을 저장하지 못하면 판정보다 앞선다.
+	blocked := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(blocked, "demo", suspectsFile, "x"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if got := report(task, ruleVersion(nil), o, blocked, &buf, &buf); got != exitRecord {
+		t.Errorf("code = %d", got)
 	}
 }
