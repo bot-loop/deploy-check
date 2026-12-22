@@ -18,11 +18,16 @@ type Violation struct {
 // String은 "<파일>:<줄>: <규칙>: <설명>"이다. 파일 이름과 내용은 PR 작성자가 정하므로
 // CI 러너가 명령("::", "##[")으로 읽지 않게 쓴다.
 func (v Violation) String() string {
-	file := v.File
+	return strings.ReplaceAll(fmt.Sprintf("%s:%d: %s: %s", QuotePath(v.File), v.Line, v.Rule, v.Detail), "##[", "## [")
+}
+
+// QuotePath는 plainPath 밖의 문자가 있는 경로를 따옴표로 감싼다. 줄바꿈이 이스케이프되고
+// 줄이 "::"로 시작하지 않는다. "##["는 그대로 남으므로 부르는 쪽이 바꾼다.
+func QuotePath(file string) string {
 	if strings.ContainsFunc(file, func(r rune) bool { return !strings.ContainsRune(plainPath, r) }) {
-		file = strconv.Quote(file)
+		return strconv.Quote(file)
 	}
-	return strings.ReplaceAll(fmt.Sprintf("%s:%d: %s: %s", file, v.Line, v.Rule, v.Detail), "##[", "## [")
+	return file
 }
 
 const plainPath = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-/"
