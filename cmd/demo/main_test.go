@@ -117,6 +117,23 @@ func TestRunServesAndStops(t *testing.T) {
 	}
 }
 
+func TestRunDatabaseUnavailable(t *testing.T) {
+	// 접속 확인이 없으면 서버가 뜬 채 상한까지 남는다.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	getenv := func(key string) string {
+		if key == "DATABASE_URL" {
+			return "postgres://dc_run@127.0.0.1:1/none?sslmode=disable"
+		}
+		return ""
+	}
+	var out, errOut bytes.Buffer
+	code := run(ctx, []string{"--addr", "127.0.0.1:0", "--version", "v1"}, getenv, &out, &errOut)
+	if code != 1 || out.Len() != 0 {
+		t.Errorf("code = %d, stdout = %q, stderr = %q, want 1 and no server", code, out.String(), errOut.String())
+	}
+}
+
 func TestRunPodIP(t *testing.T) {
 	for name, tc := range map[string]struct{ podIP, addr string }{
 		"unspecified":    {"0.0.0.0", "0.0.0.0:0"},

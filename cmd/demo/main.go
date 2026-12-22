@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bot-loop/deploy-check/demo"
+	"github.com/bot-loop/deploy-check/demo/pgstore"
 )
 
 const (
@@ -71,6 +72,19 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return fail(exitUsage, err)
 	}
 
+	config := demo.Config{Version: *version, Mutation: mutation}
+	// DATABASE_URL이 있는데 접속하지 못하면 저장소 없이 시작하지 않는다.
+	if url := getenv("DATABASE_URL"); url != "" {
+		openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		store, err := pgstore.Open(openCtx, url)
+		if err != nil {
+			return fail(exitServe, err)
+		}
+		defer store.Close()
+		config.Orders = store
+	}
+
 	ln, err := net.Listen("tcp4", *addr)
 	if err != nil {
 		return fail(exitServe, err)
@@ -78,7 +92,7 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	if _, err := fmt.Fprintf(stdout, "listening %s\n", ln.Addr()); err != nil {
 		return fail(exitServe, errors.Join(err, ln.Close()))
 	}
-	srv := &http.Server{Handler: demo.New(*version, mutation), ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Handler: demo.NewHandler(config), ReadHeaderTimeout: 5 * time.Second}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 

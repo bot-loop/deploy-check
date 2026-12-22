@@ -29,11 +29,14 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`, `job`, `lint`, `expect-guard`, `mutate`만 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`, `job`, `isolated`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 JSON Lines 저장 | 있음 |
 | `run/` | Hurl 실행, 보고 판정, 대상 버전 확인 | 있음 |
 | `runid/` | 실행 id | 있음 |
 | `job/` | 확인 Job 생성, 대기, 결과 수집, 삭제 | 있음 |
+| `rundb/` | 실행별 Postgres 논리 DB 생성, 삭제, 정리 | 있음 |
+| `isolate/` | DB 하나에 묶인 대상 프로그램의 확인 실행 | 있음 |
+| `internal/pgtest/` | 통합 테스트용 Postgres 컨테이너 | 있음 |
 | `suite/` | 기대값 디렉터리 읽기와 lint | 있음 |
 | `mutate/` | 돌연변이 거짓 통과율 측정 | 있음 |
 | `guard/` | 기대값 변경의 승인 확인과 약해진 단언 표시 | 있음 |
@@ -41,10 +44,10 @@
 | `compare/` | 기존 둘·새 버전 3자 응답 비교 | 계획 |
 | `notes/` | 배포 노트 생성 | 계획 |
 | `expect/` | 서비스별 기대값 Hurl 파일(사람만 수정) | 계획 |
-| `demo/` | 로컬 확인용 데모 서비스와 돌연변이 스위치 | 있음 |
+| `demo/` | 로컬 확인용 데모 서비스, 돌연변이 스위치, Postgres 주문 저장소(`demo/pgstore`) | 있음 |
 | `cmd/demo/` | 데모 서비스 실행 파일 | 있음 |
 | `deploy/` | Job·권한 매니페스트, 이미지, [kind 사용법](deploy/kind/README.md) | 있음 |
-| `docs/` | 설계 메모, 측정 결과 | [v0.1 계약](docs/design/v0.1.md), [v0.2 계약](docs/design/v0.2.md)만 있음 |
+| `docs/` | 설계 메모, 측정 결과 | [v0.1 계약](docs/design/v0.1.md), [v0.2 계약](docs/design/v0.2.md), [DB 격리 측정](docs/measurements/db-isolation.md) |
 
 ## 기대값 형식
 
@@ -160,9 +163,41 @@ deploycheck job --service <이름> --version <버전> --image <이미지> --targ
 - 판정 불가 이유: `job_create`, `job_api`, `job_timeout`, `job_pod`, `job_result`, `version_mismatch`, `cancelled`
 - 종료 코드는 `run`과 같음
 
+## 실행별 Postgres DB로 실행
+
+```sh
+DEPLOYCHECK_DB_ADMIN_URL=postgres://dc_admin@<호스트>:<포트>/postgres \
+DEPLOYCHECK_DB_RUN_URL=postgres://dc_run@<호스트>:<포트>/postgres \
+deploycheck isolated --suite <기대값 디렉터리> --db-template demo_template --target-version <버전> \
+  --bot-version <버전> --trigger <human|schedule|interject|bot> --data-scope internal \
+  [--hurl hurl] [--out out] [--timeout 2m] -- <프로그램> [인자...]
+deploycheck db-sweep [--older-than 1h] [--dry-run]
+```
+
+- 템플릿을 복제해 `dcrun_<UTC 시각>_<run_id>` DB를 만들고, 그 DB의 접속 URL을 `DATABASE_URL`로 준 프로그램을 띄워 확인한 뒤 DB를 지움
+- 프로그램은 stdout 첫 줄에 `listening <loopback ip>:<포트>`를 30초 안에 써야 함. 환경 변수는 `PATH`, `TMPDIR`, 빈 `HOME`, `DATABASE_URL`만 받음. stderr는 접속 정보가 섞일 수 있어 버림
+- 접속 정보는 환경 변수로만 받음. 두 URL의 계정이 같으면 거부함. 실행 URL은 `postgres://` 형식이고 DB 이름만 바꿔 씀
+- `--timeout`은 30분 이하. 판정 불가 이유: `db_create`, `target_start`, `target_exit`과 `run`의 이유
+- DB 삭제에 실패하면 판정은 그대로 두고 `cleanup_error`에 DB 이름을 남김. `db-sweep`으로 지움
+- `db-sweep`은 1시간 이상 지난 실행 DB만 지우고 세션이 있는 DB는 `in_use`로 남김(`FORCE` 미사용). 종료 코드는 성공 0(`in_use` 포함), 인자 오류 2, 접속·삭제 실패 4
+- 남은 실행 DB가 50개 이상이면 새로 만들지 않음
+
+템플릿 준비(superuser로 한 번). 비밀번호와 `pg_hba.conf`는 환경에 맞게 설정함
+
+```sql
+CREATE ROLE dc_run LOGIN;
+CREATE ROLE dc_admin LOGIN CREATEDB IN ROLE dc_run;
+CREATE DATABASE demo_template;
+-- demo_template에 접속해 demo/pgstore/schema.sql을 적용한 뒤
+GRANT SELECT, INSERT ON orders TO dc_run;
+ALTER DATABASE demo_template WITH IS_TEMPLATE true ALLOW_CONNECTIONS false;
+```
+
+데모 서비스는 `DATABASE_URL`이 있으면 주문을 저장하고 `GET /orders`를 제공함. 접속하지 못하면 종료 코드 1
+
 ## 실행 기록
 
-`run`과 `job`은 실행한 뒤 `<out>/spans.jsonl`에 `record.Span`(`bot-record` v0.1.1) 한 줄을 덧붙임(권한 0600). OTLP 전송은 아직 없음
+`run`, `job`, `isolated`는 실행한 뒤 `<out>/spans.jsonl`에 `record.Span`(`bot-record` v0.1.1) 한 줄을 덧붙임(권한 0600). OTLP 전송은 아직 없음
 
 | 속성 | 값 |
 |---|---|
@@ -178,9 +213,9 @@ deploycheck job --service <이름> --version <버전> --image <이미지> --targ
 | `bot.deploy_check.verdict` | `pass`, `fail`, `undecidable` |
 | `bot.deploy_check.reason` | 판정 불가일 때만 |
 | `bot.deploy_check.kind` | `expect` |
-| `bot.deploy_check.run_id` | 실행 id. `job`과 `run --run-id`만 |
+| `bot.deploy_check.run_id` | 실행 id. `job`, `isolated`, `run --run-id`만 |
 | `bot.deploy_check.version_checked` | 대상의 응답에서 버전을 확인했는지 |
-| `bot.deploy_check.cleanup` | Job을 지우지 못했을 때만 `failed` |
+| `bot.deploy_check.cleanup` | Job이나 DB를 지우지 못했을 때만 `failed` |
 
 - 응답 값, 실패 문구, 대상 주소는 span에 넣지 않음
 - Job이 결과를 내기 전에 끝난 판정 불가(`job_*`, 그때의 `cancelled`)는 기대값을 알 수 없어 `bot.expected_source`와 `bot.rule_version`이 없음
@@ -234,9 +269,12 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 ```sh
 gofmt -l .
 go vet ./...
+go vet -tags 'hurl integration' ./...
 go vet -tags kind ./...
-golangci-lint run --build-tags hurl,kind ./...
+golangci-lint run --build-tags hurl,integration,kind ./...
 go test -race ./...
+go test -race -tags integration ./rundb/... ./demo/...                  # Docker 필요. CI `check` job도 실행
+go test -race -v -tags 'hurl integration' -run TestHurlIsolation ./isolate/...   # Hurl 8.1.0과 Docker. CI `hurl` job도 실행
 go test -race -tags hurl ./run/... ./mutate/...   # Hurl 8.1.0 필요. CI `hurl` job도 실행
 go test -race -v -tags kind ./job/...             # kind 클러스터 필요. CI `kind` job도 실행
 ```
@@ -255,6 +293,8 @@ go test -race -v -tags kind ./job/...             # kind 클러스터 필요. CI
 - `deploycheck mutate`: 종료 코드와 집계는 가짜 `Runner`로 확인함. 태그 `hurl` 테스트 `TestHurlMeasure`가 Hurl 8.1.0으로 21개를 실행해 잡은 수 20, 놓친 수 1(`delay-time`, 테스트용 세트가 일부러 놓침)을 확인함. 승인된 `expect/demo`의 거짓 통과율은 아직 재지 않음(#6, #7)
 - `deploycheck job`: Job·Role 매니페스트는 client-go 타입으로 엄격하게 읽어 확인하고, 판정 규칙은 가짜 API 서버와 fake 클라이언트로 확인함. kind에서는 태그 `kind` 테스트 3개(통과, 버전 불일치, 다른 네임스페이스 거부)를 CI `kind` job이 실행함
 - `deploycheck job`: 운영 클러스터의 admission 정책, 레지스트리 인증, NetworkPolicy, 로드 밸런서 뒤 모든 Pod의 버전, 1MiB에 가까운 결과 줄의 Pod 로그는 확인하지 않음
+- `rundb`, `demo/pgstore`: 태그 `integration` 테스트가 `postgres:18.7` 컨테이너(trust 인증, `127.0.0.1`)로 확인함. `DEPLOYCHECK_PG_IMAGE`로 이미지를 바꿈. 관리형 Postgres의 역할 구성, 비밀번호 인증, TLS 접속, 큰 템플릿의 복제 시간은 확인하지 않음
+- `deploycheck isolated`, `db-sweep`: 종료 순서와 실패 처리는 가짜 대상 프로그램과 가짜 Hurl로 확인함. 실제 Hurl과 Postgres는 `TestHurlIsolation`([측정](docs/measurements/db-isolation.md))으로 확인함. 실행 계정은 이름을 알면 다른 실행의 DB에도 접속할 수 있어 악의적인 대상을 가두는 경계가 아님
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. 모르는 이름이면 가능한 이름을 출력하고 종료함
