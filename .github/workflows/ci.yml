@@ -42,3 +42,16 @@ jobs:
           hurl --version
       - run: go vet -tags hurl ./...
       - run: go test -race -tags hurl ./run/...
+      - name: 기대값 검사
+        run: go run ./cmd/deploycheck lint --root expect
+      - name: 데모 서비스에 기대값 실행
+        run: |
+          go build -o "$RUNNER_TEMP/demo" ./cmd/demo
+          "$RUNNER_TEMP/demo" --addr 127.0.0.1:18080 --version ci &
+          demo_pid=$!
+          trap 'kill "$demo_pid"' EXIT
+          for _ in $(seq 50); do
+            curl -fsS http://127.0.0.1:18080/healthz >/dev/null && break
+            sleep 0.1
+          done
+          go run ./cmd/deploycheck run --suite expect/demo --target http://127.0.0.1:18080
