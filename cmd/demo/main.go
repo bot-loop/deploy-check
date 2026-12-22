@@ -1,0 +1,82 @@
+// demo는 배포 확인을 시험할 대상 서비스를 127.0.0.1에 띄운다.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/bot-loop/deploy-check/demo"
+)
+
+const (
+	exitOK    = 0
+	exitServe = 1
+	exitUsage = 2
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+// run은 ctx가 끝날 때까지 서비스를 실행하고 종료 코드를 돌려준다.
+func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addr := fs.String("addr", "", "listen address, 127.0.0.1:<port> (required)")
+	version := fs.String("version", "", "value of the X-Demo-Version header (required)")
+	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	fail := func(code int, err error) int {
+		_, _ = fmt.Fprintf(stderr, "demo: %v\n", err)
+		return code
+	}
+	if fs.NArg() > 0 {
+		return fail(exitUsage, fmt.Errorf("unexpected argument %q", fs.Arg(0)))
+	}
+	if *version == "" {
+		return fail(exitUsage, errors.New("--version is required"))
+	}
+	if err := demo.CheckAddr(*addr); err != nil {
+		return fail(exitUsage, err)
+	}
+	mutation, err := demo.ParseMutation(getenv("DEMO_MUTATION"))
+	if err != nil {
+		return fail(exitUsage, err)
+	}
+
+	ln, err := net.Listen("tcp4", *addr)
+	if err != nil {
+		return fail(exitServe, err)
+	}
+	if _, err := fmt.Fprintf(stdout, "listening %s\n", ln.Addr()); err != nil {
+		return fail(exitServe, errors.Join(err, ln.Close()))
+	}
+	srv := &http.Server{Handler: demo.New(*version, mutation), ReadHeaderTimeout: 5 * time.Second}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+
+	select {
+	case err := <-served:
+		return fail(exitServe, err)
+	case <-ctx.Done():
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return fail(exitServe, errors.Join(err, srv.Close()))
+	}
+	return exitOK
+}
