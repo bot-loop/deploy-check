@@ -29,7 +29,7 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI | `run`, `job`, `handle`, `isolated`, `compare`, `suspects`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI | `run`, `job`, `handle`, `isolated`, `compare`, `suspects`, `notes`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 JSON Lines 저장 | 있음 |
 | `run/` | Hurl 실행, 보고 판정, 대상 버전 확인 | 있음 |
 | `runid/` | 실행 id | 있음 |
@@ -47,7 +47,7 @@
 | `guard/` | 기대값 변경의 승인 확인과 약해진 단언 표시 | 있음 |
 | `.github/CODEOWNERS` | `expect/`, `.github/`, `guard/`, `suite/`의 리뷰 담당 | 있음 |
 | `compare/` | 기존 둘·새 버전 3자 응답 비교와 로그 종류 비교 | 있음 |
-| `notes/` | 배포 노트 생성 | 계획 |
+| `notes/` | 배포 노트 분류 규칙과 Markdown | 있음 |
 | `expect/` | 서비스별 기대값 Hurl 파일(사람만 수정) | 계획 |
 | `demo/` | 로컬 확인용 데모 서비스, 돌연변이 스위치, Postgres 주문 저장소(`demo/pgstore`) | 있음 |
 | `cmd/demo/` | 데모 서비스 실행 파일 | 있음 |
@@ -420,6 +420,31 @@ GITHUB_TOKEN=<읽기 토큰> deploycheck suspects --result out/result.json --rep
 
 종료 코드는 대상이 정해지면 0, 위 이유가 있으면 3, 인자·입력 오류 2, 저장 실패 4
 
+## 배포 노트
+
+```sh
+GITHUB_TOKEN=<읽기 토큰> deploycheck notes --repo <소유자/저장소> --from <ref> --to <ref> \
+  --result out/result.json --check-url <https 주소> \
+  --bot-version <버전> --trigger <human|schedule|interject|bot> --data-scope internal [--rules <파일>] [--out out]
+```
+
+- 두 버전 사이의 병합 PR을 규칙으로 절에 나눔. 모델을 쓰지 않음. 결과는 `<out>/notes.json`, `notes.md`, `spans.jsonl`
+- `--result`의 서비스, 버전, 판정을 적고 `--check-url`을 결과 링크로 씀. 사용자 정보나 공백이 있는 주소, `https`가 아닌 주소는 거부함
+- PR 링크의 기준 주소는 `GITHUB_SERVER_URL`, 없으면 `https://github.com`
+- 규칙 파일이 없으면 실행 파일에 넣은 [notes/rules.yaml](notes/rules.yaml)을 씀. 모르는 필드, `sections`에 없는 절, 겹치는 절 id·라벨·type은 거부함
+
+한 PR은 한 절에만 들어가고 위에서부터 먼저 맞는 규칙을 씀
+
+1. 제목 접두의 `:` 앞에 `!`가 있거나 본문에 `BREAKING CHANGE: `, `BREAKING-CHANGE: `로 시작하는 줄이 있으면 `breaking`
+2. `labels`에서 PR 라벨과 처음 맞는 항목(대소문자 구분 없음)
+3. 제목 접두 `<type>[(scope)][!]: `의 `type`이 `types`에 있음(대소문자 구분 없음)
+4. 그 밖은 `fallback`
+
+- 빈 절은 쓰지 않음. 절 안의 순서는 병합 시각, 번호 오름차순
+- PR 제목은 제어 문자를 공백으로 바꾸고 200자에서 자른 뒤 ASCII 문장 부호에 백슬래시, `@` 뒤에 폭 없는 공백을 넣음. 본문은 `notes.md`에 넣지 않고 `notes.json`에 4,000자까지 실음
+- `notes.md`는 65,536바이트까지. 넘으면 뒤 절의 항목부터 줄이고 「표시하지 않은 PR N건」을 적음
+- 확인이 실패나 판정 불가여도 노트를 쓰고 종료 코드 0. `range_not_ahead`, `range_limit`, `github_api`는 노트 없이 span만 남기고 3, 인자·입력 오류 2, 저장 실패 4
+
 ## 확인한 것과 못 한 것
 
 - 데모 서비스: `httptest`로 응답 7종과 돌연변이 21개를 확인함. 실행 파일은 `127.0.0.1` 임의 포트에서 띄워 응답과 SIGINT·SIGTERM 종료를 확인함
@@ -443,6 +468,8 @@ GITHUB_TOKEN=<읽기 토큰> deploycheck suspects --result out/result.json --rep
 - 로그 종류 비교: 실제 로그 수집기가 나눈 파일, `--log-settle`보다 늦게 쓰는 비동기 로그는 확인하지 않음. 비교 요청 외의 트래픽이나 주기 로그가 기존 둘에만 찍히면 `missing`이 됨. 새 버전에 보낸 요청이 연결 실패나 30초 상한으로 끝나 그 로그가 없어도 `missing`이 되고 전체 판정은 실패
 - `deploycheck suspects`: 정렬, 페이지 넘김, 봇 처리, 오류는 `httptest` 가짜 API로 확인함. 실제 GitHub에서는 이 저장소의 커밋 4개 범위(PR 4개, 겹침 1개)와 갈라진 브랜치(`range_not_ahead`)를 실행함. 비공개 저장소의 토큰 권한, 다른 브랜치를 거쳐 들어온 PR, 봇 PR, 3,000개 파일 PR은 실제로 확인하지 않음
 - `handle`의 관련 PR 계산: 처리기와 저장은 단위 테스트로 확인함. 실패한 Job에서 `suspects.json`까지 이어지는 명령 전체는 실행하지 않음
+- `deploycheck notes`: 분류, Markdown 이스케이프, 길이 제한, 저장 실패는 단위 테스트와 `httptest` 가짜 API로 확인함. 실제 GitHub에서는 이 저장소의 PR 7개 범위와 뒤집은 범위(`range_not_ahead`)를 실행함
+- `deploycheck notes`: GitHub의 `gfm` 렌더러에서 이스케이프한 멘션, URL, HTML은 글자로 남음. 제목의 `#12`, `GH-12`는 백슬래시를 붙여도 이슈 링크가 됨. 메신저 화면에서 보이는 모양과 폭 없는 공백이 모든 화면에서 멘션을 막는지는 확인하지 않음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. `--log <파일>`을 주면 JSON Lines 로그를 덧붙이고 `DEMO_DROP_LOG`의 종류(`items_listed`, `item_viewed`, `item_not_found`, `order_created`, `order_rejected`) 하나를 쓰지 않음. 모르는 이름이면 가능한 이름을 출력하고 종료함
