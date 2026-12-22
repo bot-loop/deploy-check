@@ -29,10 +29,11 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`, `lint`, `expect-guard`만 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`, `lint`, `expect-guard`, `mutate`만 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 JSON Lines 저장 | 있음 |
 | `run/` | Hurl 실행과 보고 판정 | 있음 |
 | `suite/` | 기대값 디렉터리 읽기와 lint | 있음 |
+| `mutate/` | 돌연변이 거짓 통과율 측정 | 있음 |
 | `guard/` | 기대값 변경의 승인 확인과 약해진 단언 표시 | 있음 |
 | `.github/CODEOWNERS` | `expect/`, `.github/`, `guard/`, `suite/`의 리뷰 담당 | 있음 |
 | `compare/` | 기존 둘·새 버전 3자 응답 비교 | 계획 |
@@ -157,6 +158,28 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 - 응답 값, 실패 문구, 대상 주소는 span에 넣지 않음
 - 인자 오류처럼 실행 전에 거부한 호출은 span을 남기지 않음
 
+## 거짓 통과율 측정
+
+```sh
+go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
+"${TMPDIR:-/tmp}/deploycheck" mutate --suite expect/demo --out docs/measurements/demo-mutation.md \
+  --note <기대값 상태> [--hurl hurl]
+```
+
+- 데모 서비스를 `127.0.0.1` 임의 포트에 띄워 돌연변이 없이 1회, 돌연변이 21개를 하나씩, 다시 돌연변이 없이 1회 실행함. 실행 하나의 상한은 2분
+- 앞뒤의 돌연변이 없는 실행이 통과가 아니면 측정이 무효라 문서를 쓰지 않음
+- 거짓 통과율은 `놓친 수 / (잡은 수 + 놓친 수)`. 판정 불가는 분모에서 빼고, 하나라도 있으면 문서 첫머리에 「측정 미완료」를 적음
+- 놓친 돌연변이는 「기대값 보강」 이슈로 남기고 문서에 번호를 적음. 측정한 쪽은 `expect/`를 고치지 않음
+- 측정 문서는 승인된 `expect/demo`(#7)가 main에 들어간 뒤에 만듦. 아직 없음
+
+| 종료 코드 | 뜻 |
+|---|---|
+| 0 | 21개를 모두 잡음 |
+| 1 | 놓친 돌연변이가 있음 |
+| 2 | 인자 오류, `--note` 없음, 기대값 세트 오류. 문서를 쓰지 않음 |
+| 3 | 판정 불가가 있음(문서를 씀), 돌연변이 없는 실행이 통과하지 않음(문서를 쓰지 않음) |
+| 4 | 문서를 쓰지 못했거나 실행 환경 오류(임시 폴더, 포트) |
+
 ## 권한 경계
 
 원칙: 모델(LLM)을 호출하는 프로세스는 변경 권한 토큰을 갖지 않는다. 배포·promote 같은 변경은 bot-approval 승인 → bot-guard 실행으로만 처리한다.
@@ -185,7 +208,7 @@ gofmt -l .
 go vet ./...
 golangci-lint run --build-tags hurl ./...
 go test -race ./...
-go test -race -tags hurl ./run/...   # Hurl 8.1.0 필요. CI `hurl` job도 실행
+go test -race -tags hurl ./run/... ./mutate/...   # Hurl 8.1.0 필요. CI `hurl` job도 실행
 ```
 
 ## 확인한 것과 못 한 것
@@ -199,6 +222,7 @@ go test -race -tags hurl ./run/...   # Hurl 8.1.0 필요. CI `hurl` job도 실�
 - `deploycheck expect-guard`: 승인 조건은 가짜 API로, API 응답 해석과 페이지 넘김은 `httptest`로, 변경 읽기는 임시 git 저장소로 확인함. 실제 GitHub에서는 라벨이 없는 PR의 거부와 `expect/` 변경이 없는 PR의 통과만 로컬에서 확인함
 - `deploycheck expect-guard`: 실제 라벨을 단 PR의 승인, 워크플로 `GITHUB_TOKEN`의 활동 API 읽기, 포크 PR은 확인하지 않음
 - 실행 기록: 가짜 Hurl 테스트로 저장 순서와 실패를 확인함. Hurl 8.1.0(macOS arm64)으로 데모 서비스에 부록 기대값 초안을 실행해 통과(`success`)와 연결 거부(`undecidable`)의 span 두 줄을 확인함. span 생성·검사 실패(종료 코드 4)는 단위 테스트로만 확인함. 명령에서 만드는 입력이 없음
+- `deploycheck mutate`: 종료 코드와 집계는 가짜 `Runner`로 확인함. 태그 `hurl` 테스트 `TestHurlMeasure`가 Hurl 8.1.0으로 21개를 실행해 잡은 수 20, 놓친 수 1(`delay-time`, 테스트용 세트가 일부러 놓침)을 확인함. 승인된 `expect/demo`의 거짓 통과율은 아직 재지 않음(#6, #7)
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. 모르는 이름이면 가능한 이름을 출력하고 종료함
