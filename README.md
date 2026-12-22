@@ -29,9 +29,11 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`, `lint`만 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`, `lint`, `expect-guard`만 있음 |
 | `run/` | Hurl 실행과 보고 판정 | 있음 |
 | `suite/` | 기대값 디렉터리 읽기와 lint | 있음 |
+| `guard/` | 기대값 변경의 승인 확인과 약해진 단언 표시 | 있음 |
+| `.github/CODEOWNERS` | `expect/`, `.github/`, `guard/`, `suite/`의 리뷰 담당 | 있음 |
 | `compare/` | 기존 둘·새 버전 3자 응답 비교 | 계획 |
 | `notes/` | 배포 노트 생성 | 계획 |
 | `expect/` | 서비스별 기대값 Hurl 파일(사람만 수정) | 계획 |
@@ -65,6 +67,41 @@ go run ./cmd/deploycheck lint [--root expect]
 - Hurl 문법의 일부만 받음. 본문은 JSON만 되고 XML, 여러 줄 문자열, `file,`, `base64,`, `hex,`는 `syntax` 위반
 - 헤더 이름은 영문자·숫자·하이픈, `[Query]`·`[Form]`·`[Cookies]`·`[Captures]`·`[Options]`의 이름은 밑줄까지 허용함
 - 규칙 이름: `meta_missing`, `meta_invalid`, `name`, `unexpected_file`, `syntax`, `no_request`, `no_assert`, `status_wildcard`, `no_failure_path`, `target`, `option`
+
+## 기대값 변경 승인
+
+```sh
+GITHUB_TOKEN=<읽기 토큰> deploycheck expect-guard --repo <소유자/저장소> --pr <번호> --head <커밋 40자> [--base HEAD] [--root expect] [--summary <파일>]
+```
+
+PR 커밋을 받아 둔 git 저장소의 루트에서 실행함. CI 워크플로(`expect-guard.yml`)는 아직 없어 지금은 자동으로 검사하지 않음(#4)
+
+승인 절차
+
+1. 기대값을 바꾼 PR의 마지막 push 뒤에 사람이 `기대값-승인` 라벨을 담
+2. 라벨을 단 뒤 CI 요약의 「약해진 단언」과 바뀐 파일의 커밋이 본 것과 같은지 다시 확인함. 라벨은 특정 커밋에 묶이지 않음
+3. 새 커밋을 push했거나 검사가 거부하면 라벨을 떼고 다시 담
+
+승인 조건(모두 만족해야 함)
+
+- PR의 현재 head가 `--head`와 같음
+- 라벨이 있고 그 라벨의 마지막 이벤트가 `labeled`
+- 라벨을 단 계정이 `User`이고 GitHub App을 거치지 않음
+- 라벨을 단 사람이 PR 작성자도 마지막 push를 한 사람도 아님. 에이전트가 저장소 주인 계정으로 PR을 열면 주인은 승인할 수 없음
+- 라벨 시각이 마지막 push보다 1초 이상 뒤(저장소 활동 API의 서버 시각)
+
+| 종료 코드 | 뜻 |
+|---|---|
+| 0 | 통과(`expect/` 변경 없음, 또는 승인됨) |
+| 1 | 승인 조건 불만족 |
+| 2 | 인자 오류, `GITHUB_TOKEN` 없음 |
+| 3 | 판정 불가(API 오류, head가 바뀜, git 실패) |
+| 4 | 요약 파일을 쓰지 못함 |
+
+- API 주소는 `GITHUB_API_URL`, 없으면 `https://api.github.com`
+- 약해진 단언 종류: `file_removed`, `request_removed`, `status_changed`, `status_widened`, `assert_removed`, `duration_relaxed`, `option_added`, `unreadable`. 표시만 하고 통과 여부는 라벨로 정함
+- 요청 본문·요청 헤더·`[Query]`·`[Captures]` 변경과 응답 줄의 HTTP 버전 삭제는 표시하지 않음
+- 브랜치 보호(필수 검사, Code Owners 리뷰)가 없으면 검사가 실패해도 병합할 수 있음
 
 ## 실행과 판정
 
@@ -132,6 +169,8 @@ go test -race -tags hurl ./run/...   # Hurl 8.1.0 필요. CI `hurl` job도 실�
 - `deploycheck run`: 원격 대상, TLS 대상, 32MiB에 가까운 실제 보고는 확인하지 않음
 - `deploycheck lint`: 규칙마다 위반 예시와 통과 예시(`suite/testdata/`)로 확인함. 설계 문서의 `expect/demo` 초안은 로컬에서 lint를 통과하고 Hurl 8.1.0으로 데모 서비스에 실행해 통과함. 캡처가 `--variable base_url`을 덮어쓰는 동작도 Hurl 8.1.0으로 확인함
 - `deploycheck lint`: Hurl 문법 전체와 대조하지 않음. 허용 범위 밖의 올바른 Hurl 파일은 `syntax` 위반이 됨
+- `deploycheck expect-guard`: 승인 조건은 가짜 API로, API 응답 해석과 페이지 넘김은 `httptest`로, 변경 읽기는 임시 git 저장소로 확인함. 실제 GitHub에서는 라벨이 없는 PR의 거부와 `expect/` 변경이 없는 PR의 통과만 로컬에서 확인함
+- `deploycheck expect-guard`: 실제 라벨을 단 PR의 승인, 워크플로 `GITHUB_TOKEN`의 활동 API 읽기, 포크 PR은 확인하지 않음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. 모르는 이름이면 가능한 이름을 출력하고 종료함
