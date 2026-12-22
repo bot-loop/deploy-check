@@ -1,4 +1,4 @@
-// Package demo는 배포 확인을 시험할 대상 HTTP 서비스다. 상태를 저장하지 않는다.
+// Package demo는 배포 확인을 시험할 대상 HTTP 서비스다. 저장소를 주면 주문을 저장한다.
 package demo
 
 import (
@@ -27,22 +27,37 @@ type product struct {
 
 var products = []product{{1, "pen", 1200}, {2, "notebook", 3500}, {3, "eraser", 700}}
 
-type service struct {
-	mutation Mutation
+// Config는 데모 서비스의 설정이다.
+type Config struct {
+	Version  string     // X-Demo-Version 헤더의 값
+	Mutation Mutation   // 응답 하나에 넣는 돌연변이
+	Orders   OrderStore // nil이면 주문을 저장하지 않고 GET /orders가 없음
 }
 
-// New는 데모 서비스 핸들러를 만든다. version은 X-Demo-Version 헤더에 싣고,
-// m은 응답 하나에 넣는 돌연변이다.
+type service struct {
+	mutation Mutation
+	orders   OrderStore
+}
+
+// New는 주문을 저장하지 않는 데모 서비스 핸들러를 만든다.
 func New(version string, m Mutation) http.Handler {
-	s := service{mutation: m}
+	return NewHandler(Config{Version: version, Mutation: m})
+}
+
+// NewHandler는 c로 데모 서비스 핸들러를 만든다.
+func NewHandler(c Config) http.Handler {
+	s := service{mutation: c.Mutation, orders: c.Orders}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /items", s.items)
 	mux.HandleFunc("GET /items/{id}", s.item)
 	mux.HandleFunc("POST /orders", s.order)
+	if c.Orders != nil {
+		mux.HandleFunc("GET /orders", s.listOrders)
+	}
 	mux.HandleFunc("GET /time", s.now)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Demo-Version", version)
+		w.Header().Set("X-Demo-Version", c.Version)
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -113,12 +128,42 @@ func (s service) order(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := products[i]
+	if s.orders != nil {
+		if err := s.orders.Add(r.Context(), Order{ItemID: p.ID, Quantity: req.Quantity}); err != nil {
+			s.storeError(w, r, err)
+			return
+		}
+	}
 	s.respond(w, r, caseOrder, http.StatusCreated, map[string]any{
-		"order_id":    fmt.Sprintf("order-%d-%d", p.ID, req.Quantity),
+		"order_id":    orderID(p.ID, req.Quantity),
 		"item_id":     p.ID,
 		"quantity":    req.Quantity,
 		"total_price": p.Price * req.Quantity,
 	})
+}
+
+func orderID(itemID, quantity int) string {
+	return fmt.Sprintf("order-%d-%d", itemID, quantity)
+}
+
+// listOrders는 돌연변이 대상이 아니다.
+func (s service) listOrders(w http.ResponseWriter, r *http.Request) {
+	orders, err := s.orders.List(r.Context())
+	if err != nil {
+		s.storeError(w, r, err)
+		return
+	}
+	list := make([]map[string]any, len(orders))
+	for i, o := range orders {
+		list[i] = map[string]any{"order_id": orderID(o.ItemID, o.Quantity), "item_id": o.ItemID, "quantity": o.Quantity}
+	}
+	s.respond(w, r, "", http.StatusOK, map[string]any{"orders": list, "total": len(list)})
+}
+
+// storeError는 저장소 오류를 로그에만 남긴다. 응답에는 접속 정보가 섞일 수 있는 원문을 싣지 않는다.
+func (s service) storeError(w http.ResponseWriter, r *http.Request, err error) {
+	log.Printf("order store: %v", err)
+	s.respond(w, r, "", http.StatusInternalServerError, errorBody("store_unavailable"))
 }
 
 func (s service) now(w http.ResponseWriter, r *http.Request) {

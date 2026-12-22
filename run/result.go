@@ -43,6 +43,9 @@ const (
 	JobTimeout      Reason = "job_timeout"
 	JobPod          Reason = "job_pod"
 	JobResult       Reason = "job_result"
+	DBCreate        Reason = "db_create"
+	TargetStart     Reason = "target_start"
+	TargetExit      Reason = "target_exit"
 )
 
 const (
@@ -67,7 +70,7 @@ type Result struct {
 	Files          []FileResult `json:"files"`
 	RunID          runid.ID     `json:"run_id,omitempty"`
 	VersionChecked bool         `json:"version_checked"`         // 대상의 응답에서 버전을 확인함
-	CleanupError   string       `json:"cleanup_error,omitempty"` // Job을 지우지 못한 이유
+	CleanupError   string       `json:"cleanup_error,omitempty"` // Job이나 DB를 지우지 못한 이유
 }
 
 // FileResult는 .hurl 파일 하나의 판정이다.

@@ -1,0 +1,59 @@
+package demo
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+type memoryStore struct {
+	orders []Order
+	err    error
+}
+
+func (m *memoryStore) Add(_ context.Context, o Order) error {
+	if m.err == nil {
+		m.orders = append(m.orders, o)
+	}
+	return m.err
+}
+
+func (m *memoryStore) List(context.Context) ([]Order, error) { return m.orders, m.err }
+
+var listRequest = request{http.MethodGet, "/orders", ""}
+
+func TestOrdersAreStored(t *testing.T) {
+	store := &memoryStore{}
+	h := NewHandler(Config{Version: "v1", Orders: store})
+	assertBody(t, send(t, h, listRequest).body, decode(t, `{"orders":[],"total":0}`))
+	if got := send(t, h, requests["order"]); got.status != http.StatusCreated {
+		t.Fatalf("POST status = %d", got.status)
+	}
+	send(t, h, requests["order-invalid"])
+	got := send(t, h, listRequest)
+	if got.status != http.StatusOK {
+		t.Errorf("status = %d", got.status)
+	}
+	assertBody(t, got.body, decode(t, `{"orders":[{"order_id":"order-1-2","item_id":1,"quantity":2}],"total":1}`))
+}
+
+func TestOrderStoreError(t *testing.T) {
+	h := NewHandler(Config{Version: "v1", Orders: &memoryStore{err: errors.New("host=db.example")}})
+	for _, r := range []request{requests["order"], listRequest} {
+		got := send(t, h, r)
+		if got.status != http.StatusInternalServerError {
+			t.Errorf("%s: status = %d", r.method, got.status)
+		}
+		assertBody(t, got.body, map[string]any{"error": "store_unavailable"})
+	}
+}
+
+func TestOrdersNotRegisteredWithoutStore(t *testing.T) {
+	rec := httptest.NewRecorder()
+	New("v1", Mutation{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/orders", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /orders = %d, want 405", rec.Code)
+	}
+}

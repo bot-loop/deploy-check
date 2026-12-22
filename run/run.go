@@ -56,7 +56,7 @@ func Run(ctx context.Context, c Config) (Result, error) {
 			return Result{}, err
 		}
 	}
-	expect, err := loadSuite(c.Suite)
+	expect, err := LoadSuite(c.Suite)
 	if err != nil {
 		return Result{}, err
 	}
@@ -83,16 +83,8 @@ func Run(ctx context.Context, c Config) (Result, error) {
 		return Result{}, err
 	}
 
-	res := Result{
-		SchemaVersion:  schemaVersion,
-		RunID:          c.RunID,
-		Service:        filepath.Base(suiteAbs),
-		Target:         target,
-		SuiteDigest:    expect.Digest,
-		ExpectedSource: expect.Meta.ExpectedSource,
-		StartedAt:      time.Now().UTC(),
-		Files:          []FileResult{},
-	}
+	res := NewResult(suiteAbs, expect)
+	res.RunID, res.Target = c.RunID, target
 	h := hurl{
 		path:  c.HurlPath,
 		suite: suiteAbs,
@@ -157,8 +149,20 @@ func ParseTarget(raw string) (string, error) {
 	return u.Scheme + "://" + u.Host, nil
 }
 
-// loadSuite는 lint를 통과한 기대값만 돌려준다.
-func loadSuite(dir string) (suite.Suite, error) {
+// NewResult는 판정 전의 결과다. dir은 expect를 읽은 기대값 디렉터리의 절대 경로다.
+func NewResult(dir string, expect suite.Suite) Result {
+	return Result{
+		SchemaVersion:  schemaVersion,
+		Service:        filepath.Base(dir),
+		SuiteDigest:    expect.Digest,
+		ExpectedSource: expect.Meta.ExpectedSource,
+		StartedAt:      time.Now().UTC(),
+		Files:          []FileResult{},
+	}
+}
+
+// LoadSuite는 lint를 통과한 기대값만 돌려준다.
+func LoadSuite(dir string) (suite.Suite, error) {
 	s, violations, err := suite.Load(dir)
 	if err != nil {
 		return suite.Suite{}, fmt.Errorf("%w: suite: %w", ErrInput, err)
