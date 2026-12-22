@@ -42,7 +42,7 @@
 | `demo/` | 로컬 확인용 데모 서비스와 돌연변이 스위치 | 있음 |
 | `cmd/demo/` | 데모 서비스 실행 파일 | 있음 |
 | `deploy/` | kind·Kubernetes Job 매니페스트 | 계획 |
-| `docs/` | 설계 메모, 측정 결과 | [v0.1 계약](docs/design/v0.1.md)만 있음 |
+| `docs/` | 설계 메모, 측정 결과 | [v0.1 계약](docs/design/v0.1.md), [v0.2 계약](docs/design/v0.2.md)만 있음 |
 
 ## 기대값 형식
 
