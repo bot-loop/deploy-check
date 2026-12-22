@@ -38,19 +38,25 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	fs.DurationVar(&probe.Wait, "version-wait", time.Minute, "limit for waiting for --target-version")
 	id := fs.String("run-id", "", "run id, 16 lowercase hex digits")
 	resultLine := fs.Bool("result-line", false, "print only the result as one JSON line")
-	if err := fs.Parse(args); err != nil {
+	parseErr := fs.Parse(args)
+	if errors.Is(parseErr, flag.ErrHelp) {
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
 		_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", neutralize.Replace(err.Error()))
 		return code
 	}
+	// 이번 실행이 결과를 남기지 못해도 이전 통과 결과가 읽히지 않게 인자를 보기 전에 지운다.
+	// 알림 대상과 노트는 앞 실행의 result.json에서 만든 것이라 같이 지운다.
+	dir := flagValue(fs, args, "out")
+	if err := errors.Join(run.RemoveResult(dir), removeOutputs(dir, suspectsFile, notesFile, markdownFile)); err != nil {
+		return fail(exitRecord, err)
+	}
+	if parseErr != nil {
+		return exitUsage
+	}
 	if fs.NArg() > 0 {
 		return fail(exitUsage, fmt.Errorf("unexpected argument %q", fs.Arg(0)))
-	}
-	// 이번 실행이 결과를 남기지 못해도 이전 통과 결과가 읽히지 않게 먼저 지운다.
-	if err := run.RemoveResult(*out); err != nil {
-		return fail(exitRecord, err)
 	}
 	if c.Suite == "" || c.Target == "" {
 		return fail(exitUsage, errors.New("--suite and --target are required\n"+usage))

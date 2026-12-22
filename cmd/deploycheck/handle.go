@@ -35,7 +35,8 @@ func handleCommand(ctx context.Context, args []string, getenv func(string) strin
 	contextName := fs.String("context", "", "kubeconfig context, required outside a cluster")
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig file")
 	out := fs.String("out", "out", "directory for <service>/result.json and spans.jsonl")
-	if err := fs.Parse(args); err != nil {
+	parseErr := fs.Parse(args)
+	if errors.Is(parseErr, flag.ErrHelp) {
 		return exitUsage
 	}
 	// 오류 문구에 설정 저장소의 값이 섞일 수 있어 CI가 명령으로 읽지 않게 쓴다.
@@ -43,30 +44,33 @@ func handleCommand(ctx context.Context, args []string, getenv func(string) strin
 		_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", neutralize.Replace(err.Error()))
 		return code
 	}
+	// 이번 실행이 결과를 남기지 못해도 이전 통과 결과가 읽히지 않게 인자를 보기 전에 지운다.
+	loaded, rulesErr := targets.Load(flagValue(fs, args, "rules"))
+	dirs, err := serviceDirs(flagValue(fs, args, "out"), loaded, rulesErr)
+	if err != nil {
+		return fail(exitRecord, err)
+	}
+	for _, dir := range dirs {
+		if err := removeOutputs(dir, "result.json", suspectsFile); err != nil {
+			return fail(exitRecord, err)
+		}
+	}
+	if parseErr != nil {
+		return exitUsage
+	}
 	if fs.NArg() > 0 {
 		return fail(exitUsage, fmt.Errorf("unexpected argument %q", fs.Arg(0)))
 	}
 	if *taskPath == "" || *event == "" || *rules == "" || h.Image == "" {
 		return fail(exitUsage, errors.New("--task, --event, --rules and --image are required\n"+usage))
 	}
-	var err error
-	if h.Rules, err = targets.Load(*rules); err != nil {
-		return fail(exitUsage, err)
+	if rulesErr != nil {
+		return fail(exitUsage, rulesErr)
 	}
+	h.Rules = loaded
 	ruleData, err := os.ReadFile(*rules)
 	if err != nil {
 		return fail(exitUsage, err)
-	}
-	// 이번 실행이 결과를 남기지 못해도 이전 통과 결과가 읽히지 않게 먼저 지운다.
-	for _, repo := range h.Rules.Repositories {
-		for _, s := range repo.Services {
-			if err := run.RemoveResult(filepath.Join(*out, s.Service)); err != nil {
-				return fail(exitRecord, err)
-			}
-			if err := run.RemoveFile(filepath.Join(*out, s.Service), suspectsFile); err != nil {
-				return fail(exitRecord, err)
-			}
-		}
 	}
 	data, err := os.ReadFile(*taskPath)
 	if err != nil {

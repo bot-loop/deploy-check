@@ -96,6 +96,10 @@ func Build(dir string, requireCompare bool) (Report, error) {
 		if err := check(suspectsFile, s.SchemaVersion, s.Service, s.TargetVersion); err != nil {
 			return Report{}, err
 		}
+		// suspects는 실패한 확인에서만 만든다. 다른 판정 옆에 있으면 앞 실행의 것이다.
+		if expect.Verdict != run.Fail {
+			return Report{}, fmt.Errorf("%s: %s의 verdict가 %q라 알림 대상이 있을 수 없음", suspectsFile, resultFile, expect.Verdict)
+		}
 	}
 	n, err := read[notes.Notes](dir, notesFile)
 	if err != nil {

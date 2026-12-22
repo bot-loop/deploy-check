@@ -139,7 +139,7 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 - 통과한 파일에서 실행된 요청 수가 파일에 적힌 수(`declared_requests`)와 다르면 판정 불가(`entries_missing`)
 - 결과에 `suite_digest`(`meta.yaml`과 `.hurl`의 이름·내용 해시)와 `expected_source`를 남김
 - Hurl에는 `PATH`, `TMPDIR`, 빈 `HOME`과 `XDG_CONFIG_HOME`만 넘김. 프록시 변수를 넘기지 않아 대상에 직접 연결함
-- 결과는 `<out>/result.json`(권한 0600)과 표준 출력에 남김. 시작할 때 이전 `result.json`을 지움
+- 결과는 `<out>/result.json`(권한 0600)과 표준 출력에 남김. 시작할 때 이전 `result.json`, `suspects.json`, `notes.json`, `notes.md`를 지움. 인자 오류로 끝나도 지움(`-h` 제외)
 - span을 남기지 못하면 `result.json`도 남기지 않고 종료 코드 4. 판정은 저장 전에 표준 출력에 나오므로 호출한 쪽은 종료 코드로 판단함
 - 상태나 버전 단언이 틀리면 Hurl이 그 요청의 나머지 단언을 평가하지 않아 실패 목록에 뒤 단언이 없을 수 있음
 - 판정 불가의 이유는 `reason`에 코드로, Hurl 표준 오류의 마지막 2KiB는 `detail`에 남김. 응답 값이 섞일 수 있음
@@ -181,8 +181,9 @@ GITHUB_TOKEN=<읽기 토큰> deploycheck handle --task task.json --event push.js
 
 - 기록해 둔 `task.v1`과 push 이벤트를 재생함. 네트워크 포트를 열지 않음. API 주소는 `GITHUB_API_URL`, 없으면 `https://api.github.com`
 - 버전이 바뀐 서비스마다 `job`과 같은 Job을 규칙 파일 순서로 하나씩 실행함. 실행 id는 `task_id`, 서비스, 버전에서 만들어 같은 작업의 재시도는 같은 Job을 이어서 기다림
-- 결과는 `<out>/<service>/result.json`과 `spans.jsonl`. 규칙의 모든 서비스에서 이전 `result.json`을 먼저 지움
-- `task.v1`의 `deadline`이 지나 시작하지 못한 서비스는 판정 불가(`cancelled`)
+- 결과는 `<out>/<service>/result.json`과 `spans.jsonl`. 규칙의 모든 서비스에서 이전 `result.json`, `suspects.json`을 먼저 지움. 인자 오류로 끝나도 지우고(`-h` 제외), 규칙 파일을 읽지 못하면 `<out>` 아래에서 `spans.jsonl`이 있는 디렉터리를 대상으로 함
+- `task.v1`의 `deadline`은 이벤트·파일 읽기에도 적용함. 읽는 중에 지나면 Job을 만들지 않고 결과 없이 종료 코드 3
+- 읽기를 마친 뒤 `deadline`이 지나 시작하지 못한 서비스는 판정 불가(`cancelled`)
 - 모든 서비스의 버전을 읽은 뒤에 Job을 만듦. 하나라도 읽기나 추출에 실패하면 Job을 만들지 않음
 
 규칙 파일 예시는 [deploy/targets.example.yaml](deploy/targets.example.yaml). 모르는 필드는 거부함
@@ -320,6 +321,8 @@ deploycheck report [--out out] [--require-compare]
 ```
 
 - `<out>`의 `result.json`(필수), `compare.json`, `suspects.json`, `notes.json`을 읽어 `report.json`(권한 0600)을 씀. 확인을 새로 실행하지 않고 span도 남기지 않음
+- 시작할 때 이전 `report.json`을 지움. 인자 오류로 끝나도 지움(`-h` 제외)
+- `result.json`이 `fail`이 아닌데 `suspects.json`이 있으면 입력 오류(종료 코드 2)
 - 기대값이나 비교에 실패가 있으면 `fail`, 없고 판정 불가가 있으면 `undecidable`. `--require-compare`는 비교 결과가 없는 통과를 `undecidable`(`compare_missing`)로 바꿈
 - 종료 코드는 전체 판정을 따름(0, 1, 3). 인자·파일 읽기·대조 오류는 2, 저장 실패는 4
 - 필드와 이유 코드는 [보고 형식](docs/report-format.md)
@@ -520,6 +523,7 @@ deploycheck summarize --notes out/notes.json --response <응답 JSON> \
 - `deploycheck notes`: GitHub의 `gfm` 렌더러에서 이스케이프한 멘션, URL, HTML은 글자로 남음. 제목의 `#12`, `GH-12`는 백슬래시를 붙여도 이슈 링크가 됨. 메신저 화면에서 보이는 모양과 폭 없는 공백이 모든 화면에서 멘션을 막는지는 확인하지 않음
 - `deploycheck summarize`: 문장 검사, 요청 크기 제한, 저장 실패는 녹화 응답과 가짜 모델 단위 테스트로 확인함. 실행 파일은 이 저장소의 PR 3개 범위에서 `notes`, 요청 파일, 손으로 쓴 응답 검사를 이어 실행함. 실제 모델은 부르지 않았고 형식을 지키는 비율, 지워지는 문장의 비율, 문장 내용의 정확성은 확인하지 않음. 런타임 워커가 모델 키 외의 토큰을 갖지 않는지는 `bot-runtime`에서 확인해야 함
 - `deploycheck summarize`: PR 제목만으로 256KiB를 넘는 범위는 요청을 만들지 못하고 종료 코드 2. 실제 범위에서는 겪지 않음
+- 이전 출력 삭제: 인자 오류와 실패 뒤 통과의 경우를 단위 테스트(가짜 Hurl)로 확인함. `job`, `isolated`, `compare`, `suspects`, `notes`의 인자 오류 처리는 바꾸지 않아 플래그 해석 오류면 이전 출력이 남음
 - `deploycheck report`: 판정 합치기와 입력 거부는 단위 테스트로 확인함. 태그 `hurl` 테스트 `TestHurlExampleShape`가 Hurl 8.1.0, 데모 서비스 셋, 가짜 GitHub API로 만든 보고와 예시 JSON의 키와 타입을 대조함. 로그를 비교한 보고와 판정 불가 보고의 모양은 예시에 없음. 다음 단계 저장소가 이 형식을 읽는지는 읽는 쪽 코드가 없어 확인하지 않음
 - 승격 제안(`proposal.json`)은 형식만 [v0.2 계약](docs/design/v0.2.md)에 있고 만드는 코드가 없음(#15)
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
