@@ -1,0 +1,19 @@
+# deploycheck handle의 --rules 예시. 값은 환경에 맞게 바꿈.
+schema_version: 1
+repositories:
+  - name: example/deploy-config # push 이벤트의 repository.full_name
+    branch: main
+    services:
+      - service: demo # expect/<service>와 같은 이름
+        file: apps/demo/kustomization.yaml
+        version: {kustomize_image: ghcr.io/example/demo}
+        target: http://demo.demo.svc:8080
+        probe: {path: /healthz, header: X-Demo-Version}
+        source_repository: example/demo # 선택. 관련 PR 계산이 읽는 코드 저장소
+        suspect_paths: # 선택. 관련 PR의 파일 대조
+          items.hurl: [internal/items/]
+      - service: orders
+        file: apps/orders/values.yaml
+        version: {pointer: /image/tag, digest_pointer: /image/digest}
+        target: http://orders.orders.svc:8080
+        probe: {path: /healthz, header: X-App-Version}

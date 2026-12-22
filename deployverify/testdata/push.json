@@ -1,0 +1,13 @@
+{
+  "repository": {"full_name": "Example/Deploy-Config", "url": "https://attacker.invalid/repo", "contents_url": "https://attacker.invalid/{+path}"},
+  "ref": "refs/heads/main",
+  "before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "after": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "created": false,
+  "deleted": false,
+  "forced": false,
+  "compare": "https://attacker.invalid/compare",
+  "commits": [
+    {"message": "bump", "added": [], "modified": ["apps/demo/kustomization.yaml", "apps/orders/values.yaml"], "removed": []}
+  ]
+}

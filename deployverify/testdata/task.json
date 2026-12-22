@@ -1,0 +1,10 @@
+{
+  "task_id": "task-1",
+  "bot_id": "deploy-verify",
+  "bot_version": "0.2.0",
+  "trigger": "bot",
+  "data_scope": "internal",
+  "deadline": "2099-01-01T00:00:00Z",
+  "event_ref": "events/1",
+  "added_later": {"ignored": true}
+}

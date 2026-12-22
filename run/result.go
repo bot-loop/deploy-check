@@ -71,6 +71,8 @@ type Result struct {
 	RunID          runid.ID     `json:"run_id,omitempty"`
 	VersionChecked bool         `json:"version_checked"`         // 대상의 응답에서 버전을 확인함
 	CleanupError   string       `json:"cleanup_error,omitempty"` // Job이나 DB를 지우지 못한 이유
+	ImageDigest    string       `json:"image_digest,omitempty"`  // 설정 저장소에서 읽은 sha256:<64자>
+	ConfigSHA      string       `json:"config_sha,omitempty"`    // 확인을 시작시킨 설정 저장소 커밋
 }
 
 // FileResult는 .hurl 파일 하나의 판정이다.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -102,4 +103,21 @@ func TestPendingResult(t *testing.T) {
 		t.Fatal("commit onto a directory must fail")
 	}
 	assertEntries("result.json")
+}
+
+func TestResultConfigFields(t *testing.T) {
+	for want, r := range map[bool]Result{true: {ImageDigest: "sha256:1", ConfigSHA: "abc"}, false: {}} {
+		data, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, field := range []string{`"image_digest":"sha256:1"`, `"config_sha":"abc"`} {
+			if strings.Contains(string(data), field) != want {
+				t.Errorf("%s: %s", field, data)
+			}
+		}
+		if !want && (strings.Contains(string(data), "image_digest") || strings.Contains(string(data), "config_sha")) {
+			t.Errorf("빈 값이 남음: %s", data)
+		}
+	}
 }

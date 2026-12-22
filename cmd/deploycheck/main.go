@@ -27,6 +27,8 @@ const usage = `usage: deploycheck run --suite expect/<service> --target <url> --
                        --version-path <path> --version-header <name> --bot-version <version>
                        --trigger <human|schedule|interject|bot> --data-scope internal [--version-wait 5m]
                        [--timeout 2m] [--namespace deploy-check] [--context <name>] [--kubeconfig <file>] [--out out]
+       deploycheck handle --task <file> --event <file> --rules <file> --image <image>
+                       [--namespace deploy-check] [--context <name>] [--kubeconfig <file>] [--out out]
        deploycheck isolated --suite expect/<service> --db-template <database> --target-version <version>
                        --bot-version <version> --trigger <human|schedule|interject|bot> --data-scope internal
                        [--hurl hurl] [--out out] [--timeout 2m] -- <program> [args...]
@@ -49,6 +51,8 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			return runCommand(ctx, args[1:], stdout, stderr)
 		case "job":
 			return jobCommand(ctx, args[1:], stdout, stderr)
+		case "handle":
+			return handleCommand(ctx, args[1:], os.Getenv, stdout, stderr)
 		case "isolated":
 			return isolatedCommand(ctx, args[1:], os.Getenv, stdout, stderr)
 		case "db-sweep":

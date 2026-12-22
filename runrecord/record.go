@@ -46,29 +46,33 @@ type Run struct {
 
 // Check는 실행 전에 알 수 있는 인자를 검사한다.
 func Check(r Run) error {
-	var errs []error
-	if r.BotVersion == "" {
-		errs = append(errs, errors.New("--bot-version is required"))
-	}
-	if !slices.Contains([]string{"human", "schedule", "interject", "bot"}, r.Trigger) {
-		errs = append(errs, errors.New("--trigger must be one of human, schedule, interject, bot"))
-	}
-	// 실패 문구에 응답 값이 들어가므로 고객 데이터 대상은 실행하지 않는다.
-	if r.DataScope != "internal" {
-		errs = append(errs, errors.New("--data-scope must be internal"))
-	}
+	errs := []error{CheckCaller(r.BotVersion, r.Trigger, r.DataScope)}
 	if r.TargetVersion == "" {
 		errs = append(errs, errors.New("--target-version is required"))
 	}
 	return errors.Join(errs...)
 }
 
-// Span은 r을 record.Span으로 만들고 검사한다. 하나라도 어긋나면 span 없이 오류를 돌려준다.
+// CheckCaller는 Check에서 대상 버전을 뺀 나머지다. 버전을 알기 전에 호출한 쪽의 값을 검사할 때 쓴다.
+func CheckCaller(botVersion, trigger, dataScope string) error {
+	var errs []error
+	if botVersion == "" {
+		errs = append(errs, errors.New("--bot-version is required"))
+	}
+	if !slices.Contains([]string{"human", "schedule", "interject", "bot"}, trigger) {
+		errs = append(errs, errors.New("--trigger must be one of human, schedule, interject, bot"))
+	}
+	// 실패 문구에 응답 값이 들어가므로 고객 데이터 대상은 실행하지 않는다.
+	if dataScope != "internal" {
+		errs = append(errs, errors.New("--data-scope must be internal"))
+	}
+	return errors.Join(errs...)
+}
+
+// Attributes는 res에서 나오는 배포 확인 전용 속성을 돌려준다. record.Span의 필수 속성 여섯 개는 넣지 않는다.
 // 응답 값이 섞일 수 있는 실패 문구, detail, 대상 주소는 넣지 않는다.
-func Span(r Run) (record.Span, error) {
-	res := r.Result
+func Attributes(res run.Result) record.Span {
 	s := record.Span{
-		record.BotID:     botID,
 		record.LatencyMs: res.FinishedAt.Sub(res.StartedAt).Milliseconds(),
 		kind:             "expect",
 		versionChecked:   res.VersionChecked,
@@ -76,6 +80,31 @@ func Span(r Run) (record.Span, error) {
 	if res.CleanupError != "" {
 		s[cleanup] = "failed"
 	}
+	if res.Verdict == run.Undecidable {
+		s[reason] = string(res.Reason)
+	}
+	for k, v := range map[string]string{
+		record.ExpectedSource: res.ExpectedSource,
+		record.RuleVersion:    res.SuiteDigest,
+		service:               res.Service,
+		targetVersion:         res.TargetVersion,
+		verdict:               string(res.Verdict),
+		runID:                 string(res.RunID),
+	} {
+		if v != "" {
+			s[k] = v
+		}
+	}
+	return s
+}
+
+// Span은 r을 record.Span으로 만들고 검사한다. 하나라도 어긋나면 span 없이 오류를 돌려준다.
+func Span(r Run) (record.Span, error) {
+	res := r.Result
+	// 대상 버전은 결과가 아니라 호출한 쪽이 준 값을 남긴다.
+	res.TargetVersion = r.TargetVersion
+	s := Attributes(res)
+	s[record.BotID] = botID
 	// bot.execution_status는 봇 실행의 상태다. 대상이 기대값에 실패한 실행도 success다.
 	var status string
 	switch res.Verdict {
@@ -83,19 +112,12 @@ func Span(r Run) (record.Span, error) {
 		status = "success"
 	case run.Undecidable:
 		status = "undecidable"
-		s[reason] = string(res.Reason)
 	}
 	for k, v := range map[string]string{
 		record.BotVersion:      r.BotVersion,
 		record.Trigger:         r.Trigger,
 		record.ExecutionStatus: status,
 		record.DataScope:       r.DataScope,
-		record.ExpectedSource:  res.ExpectedSource,
-		record.RuleVersion:     res.SuiteDigest,
-		service:                res.Service,
-		targetVersion:          r.TargetVersion,
-		verdict:                string(res.Verdict),
-		runID:                  string(res.RunID),
 	} {
 		if v != "" {
 			s[k] = v
