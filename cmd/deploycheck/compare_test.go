@@ -162,6 +162,28 @@ func TestCompareCommandRejectsWrites(t *testing.T) {
 	}
 }
 
+func TestCompareCommandRejectsSecretHeaders(t *testing.T) {
+	for _, header := range []string{"X-Api-Key", "Proxy-Authorization"} {
+		t.Run(header, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "requests.yaml")
+			content := "schema_version: 1\nservice: demo\nrequests:\n" +
+				"  - {name: a, method: GET, path: /a, headers: {" + header + ": secret-value}}\n"
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var sent atomic.Int64
+			code, stdout, stderr := runDispatch(compareArgs(compareServer(t, &sent, `{}`), compareServer(t, &sent, `{}`),
+				compareServer(t, &sent, `{}`), path, t.TempDir()))
+			if code != exitUsage || !strings.Contains(stderr, header) || sent.Load() != 0 {
+				t.Fatalf("code = %d, sent = %d, stderr = %q", code, sent.Load(), stderr)
+			}
+			if strings.Contains(stdout+stderr, "secret-value") {
+				t.Fatalf("출력에 헤더 값이 있음: stdout = %q, stderr = %q", stdout, stderr)
+			}
+		})
+	}
+}
+
 func TestCompareCommandUsage(t *testing.T) {
 	var sent atomic.Int64
 	a, b, c := compareServer(t, &sent, `{}`), compareServer(t, &sent, `{}`), compareServer(t, &sent, `{}`)

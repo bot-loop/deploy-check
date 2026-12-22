@@ -2,6 +2,7 @@ package compare
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,6 +46,10 @@ func TestLoadRequests(t *testing.T) {
 		"cookie":            one(", headers: {Cookie: secret-value}"),
 		"host":              one(", headers: {HOST: secret-value}"),
 		"header_name":       one(`, headers: {"a b": x}`),
+		"header_no_space":   one(", headers: {X-A:secret-value}"),
+		"header_scalar":     one(", headers: secret-value"),
+		"header_tag":        one(", headers: {X-A: !!int secret-value}"),
+		"header_alias":      one(", headers: {X-A: *secret-value}"),
 		"header_duplicate":  one(", headers: {X-A: x, x-a: y}"),
 		"header_control":    one(`, headers: {X-A: "x\ny"}`),
 		"unknown_field":     one(", body: x"),
@@ -67,12 +72,51 @@ func TestLoadRequests(t *testing.T) {
 			if !errors.Is(err, run.ErrInput) {
 				t.Fatalf("err = %v", err)
 			}
-			if strings.Contains(err.Error(), "secret-value") {
+			// YAML 라이브러리는 긴 값을 앞 7자로 잘라 문구에 싣는다.
+			if strings.Contains(err.Error(), "secret-") {
 				t.Fatalf("오류에 헤더 값이 있음: %v", err)
 			}
 		})
 	}
 	if _, err := LoadRequests(filepath.Join(t.TempDir(), "none.yaml")); !errors.Is(err, run.ErrInput) {
 		t.Fatalf("없는 파일: %v", err)
+	}
+}
+
+func TestLoadRequestsDeniedHeaders(t *testing.T) {
+	for _, name := range []string{
+		"Host",
+		"Authorization", "Proxy-Authorization", "X-Auth", "Cookie", "Set-Cookie", "X-Credential", "X-JWT-Assertion",
+		"X-API-Key", "x-api-key", "X_API_KEY", "apikey", "X-Access-Key-Id", "Idempotency-Key", "X-Passwd", "X-Password",
+		"X-Client-Secret", "X-Session-Id", "X-Signature-256", "PRIVATE-TOKEN",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := load(t, head+"  - {name: a, method: GET, path: /a, headers: {"+name+": sensitive}}\n")
+			want := "헤더 " + http.CanonicalHeaderKey(name) + "는 요청 파일에 넣을 수 없음"
+			if !errors.Is(err, run.ErrInput) || !strings.Contains(err.Error(), want) {
+				t.Fatalf("err = %v", err)
+			}
+			if strings.Contains(err.Error(), "sensitive") {
+				t.Fatalf("오류에 헤더 값이 있음: %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadRequestsAllowedHeaders(t *testing.T) {
+	for _, name := range []string{
+		"Accept", "Accept-Language", "Content-Type", "Traceparent", "X-Forwarded-Host", "X-Request-Id", "X-Requested-With",
+	} {
+		r, err := load(t, head+"  - {name: a, method: GET, path: /a, headers: {"+name+": x}}\n")
+		if err != nil || r.Items[0].Headers[name] != "x" {
+			t.Errorf("%s: requests = %+v, err = %v", name, r, err)
+		}
+	}
+}
+
+func TestLoadRequestsYAMLErrorLine(t *testing.T) {
+	_, err := load(t, head+"  - {name: a, method: GET, path: /a}\n  - {name: b, body: x}\n")
+	if !errors.Is(err, run.ErrInput) || !strings.Contains(err.Error(), "(5번째 줄)") {
+		t.Fatalf("err = %v", err)
 	}
 }

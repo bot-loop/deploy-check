@@ -28,8 +28,10 @@ var (
 	methods = []string{
 		http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete,
 	}
-	// 요청 파일은 저장소에 올리는 파일이라 비밀값을 싣지 않고, Host는 대상 주소를 바꾼다.
-	deniedHeaders = []string{"Authorization", "Cookie", "Host"}
+	// 요청 파일은 저장소에 올리는 파일이라 이름에 이 말이 든 헤더를 비밀값으로 보고 거부한다.
+	secretWords = []string{
+		"auth", "cookie", "credential", "jwt", "key", "passwd", "password", "secret", "session", "signature", "token",
+	}
 )
 
 // Requests는 비교에 보낼 요청 파일의 내용이다.
@@ -78,7 +80,7 @@ func loadRequests(path string) (Requests, error) {
 	dec.KnownFields(true)
 	var f requestsFile
 	if err := dec.Decode(&f); err != nil {
-		return Requests{}, err
+		return Requests{}, yamlError(err)
 	}
 	var rest any
 	if err := dec.Decode(&rest); !errors.Is(err, io.EOF) {
@@ -120,6 +122,16 @@ func loadRequests(path string) (Requests, error) {
 	return out, nil
 }
 
+// yamlError는 헤더 값이 섞일 수 있는 라이브러리 오류 문구를 버리고 줄 번호만 남긴다.
+func yamlError(err error) error {
+	const message = "YAML 문법이나 필드가 틀림"
+	var load *yaml.LoadError
+	if errors.As(err, &load) && load.Mark.Line > 0 {
+		return fmt.Errorf("%s(%d번째 줄)", message, load.Mark.Line)
+	}
+	return errors.New(message)
+}
+
 func checkPath(path string) error {
 	_, err := url.ParseRequestURI(path)
 	if err != nil || !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || strings.Contains(path, "#") {
@@ -134,9 +146,12 @@ func checkHeaders(headers map[string]string) error {
 	for name, value := range headers {
 		key := http.CanonicalHeaderKey(name)
 		switch {
-		case !headerPattern.MatchString(name) || seen[key]:
-			return fmt.Errorf("헤더 이름 %q가 틀렸거나 중복됨", name)
-		case slices.Contains(deniedHeaders, key):
+		case !headerPattern.MatchString(name):
+			// "X-API-Key:값"처럼 콜론 뒤에 공백이 없으면 값이 이름에 붙는다.
+			return errors.New("이름 규칙에 맞지 않는 헤더가 있음")
+		case seen[key]:
+			return fmt.Errorf("헤더 %s가 중복됨", key)
+		case deniedHeader(key):
 			return fmt.Errorf("헤더 %s는 요청 파일에 넣을 수 없음", key)
 		case strings.ContainsFunc(value, unicode.IsControl):
 			return fmt.Errorf("헤더 %s의 값에 제어 문자가 있음", key)
@@ -144,4 +159,12 @@ func checkHeaders(headers map[string]string) error {
 		seen[key] = true
 	}
 	return nil
+}
+
+// deniedHeader는 비밀값을 싣는 이름과 대상 주소를 바꾸는 Host를 찾는다.
+func deniedHeader(name string) bool {
+	name = strings.ToLower(name)
+	return name == "host" || slices.ContainsFunc(secretWords, func(word string) bool {
+		return strings.Contains(name, word)
+	})
 }
