@@ -29,8 +29,8 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | 계획 |
-| `run/` | Hurl 실행과 보고 판정 | 계획 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`만 있음 |
+| `run/` | Hurl 실행과 보고 판정 | 있음 |
 | `compare/` | 기존 둘·새 버전 3자 응답 비교 | 계획 |
 | `notes/` | 배포 노트 생성 | 계획 |
 | `expect/` | 서비스별 기대값 Hurl 파일(사람만 수정) | 계획 |
@@ -38,6 +38,31 @@
 | `cmd/demo/` | 데모 서비스 실행 파일 | 있음 |
 | `deploy/` | kind·Kubernetes Job 매니페스트 | 계획 |
 | `docs/` | 설계 메모, 측정 결과 | [v0.1 계약](docs/design/v0.1.md)만 있음 |
+
+## 실행과 판정
+
+```sh
+go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
+"${TMPDIR:-/tmp}/deploycheck" run --suite expect/<service> --target <url> [--hurl hurl] [--out out] [--timeout 2m]
+```
+
+- Hurl 8.1.0만 판정함. 다른 버전은 판정 불가. 설치는 [Hurl 설치 문서](https://github.com/Orange-OpenSource/hurl/blob/8.1.0/docs/installation.md)를 따름
+- `--target`은 `http(s)://호스트[:포트]`. 경로, 쿼리, 사용자 정보가 있으면 거부함
+- `--suite` 바로 아래의 `.hurl` 파일을 이름순으로 하나씩 실행함. 요청 하나의 상한은 30초
+- Hurl에는 `PATH`, `TMPDIR`, 빈 `HOME`과 `XDG_CONFIG_HOME`만 넘김. 프록시 변수를 넘기지 않아 대상에 직접 연결함
+- 결과는 `<out>/result.json`(권한 0600)과 표준 출력에 남김. 시작할 때 이전 `result.json`을 지움
+- 상태나 버전 단언이 틀리면 Hurl이 그 요청의 나머지 단언을 평가하지 않아 실패 목록에 뒤 단언이 없을 수 있음
+- 판정 불가의 이유는 `reason`에 코드로, Hurl 표준 오류의 마지막 2KiB는 `detail`에 남김. 응답 값이 섞일 수 있음
+
+| 종료 코드 | 뜻 |
+|---|---|
+| 0 | 통과 |
+| 1 | 실패(단언 실패) |
+| 2 | 인자나 입력 오류. 실행하지 않음 |
+| 3 | 판정 불가(도구 없음·버전 다름, 시간 초과, 보고 없음·불일치, 연결 실패, 단언 없는 요청) |
+| 4 | 결과를 저장하지 못함 |
+
+`go run`은 0이 아닌 종료 코드를 모두 1로 바꾸므로 코드를 구분하려면 빌드한 파일로 실행함
 
 ## 권한 경계
 
@@ -64,14 +89,17 @@
 ```sh
 gofmt -l .
 go vet ./...
-golangci-lint run ./...
+golangci-lint run --build-tags hurl ./...
 go test -race ./...
+go test -race -tags hurl ./run/...   # Hurl 8.1.0 필요. CI `hurl` job도 실행
 ```
 
 ## 확인한 것과 못 한 것
 
 - 데모 서비스: `httptest`로 응답 7종과 돌연변이 21개를 확인함. 실행 파일은 `127.0.0.1` 임의 포트에서 띄워 응답과 SIGINT·SIGTERM 종료를 확인함
 - 데모 서비스의 없는 경로(404)와 메서드(405)는 `http.ServeMux` 기본 응답이라 `Content-Type`이 `text/plain`. `X-Demo-Version` 헤더는 있음
+- `deploycheck run`: 판정 규칙은 보고 fixture와 셸 스크립트 가짜 Hurl로 확인함. 실제 Hurl 8.1.0은 태그 `hurl` 테스트 4개(통과, 실패, 연결 거부, `HURL_NO_ASSERT` 차단)로 데모 서비스에 실행함
+- `deploycheck run`: 원격 대상, TLS 대상, 32MiB에 가까운 실제 보고는 확인하지 않음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. 모르는 이름이면 가능한 이름을 출력하고 종료함

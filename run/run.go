@@ -1,0 +1,261 @@
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// HurlVersion은 판정하는 Hurl 버전이다. 보고서 형식이 버전에 묶여 있어 다른 버전은 판정하지 않는다.
+const HurlVersion = "8.1.0"
+
+const (
+	versionTimeout = 10 * time.Second
+	requestTimeout = "30s"
+	waitDelay      = 5 * time.Second
+	tailSize       = 2 << 10
+)
+
+// Config는 실행 한 번의 입력이다.
+type Config struct {
+	Suite    string        // 기대값 디렉터리
+	Target   string        // http(s)://호스트[:포트]
+	HurlPath string        // 이름이면 PATH에서 찾음
+	Timeout  time.Duration // 실행 전체 상한
+}
+
+// ErrInput은 실행 전에 거부한 입력이다.
+var ErrInput = errors.New("입력 오류")
+
+// Run은 ErrInput으로 감싼 오류와 임시 폴더를 만들지 못한 오류만 돌려준다.
+// 도구 실패는 Result.Verdict로 나온다.
+func Run(ctx context.Context, c Config) (Result, error) {
+	target, err := parseTarget(c.Target)
+	if err != nil {
+		return Result{}, err
+	}
+	if c.Timeout <= 0 {
+		return Result{}, fmt.Errorf("%w: timeout은 0보다 커야 함", ErrInput)
+	}
+	files, err := suiteFiles(c.Suite)
+	if err != nil {
+		return Result{}, err
+	}
+	suiteAbs, err := filepath.Abs(c.Suite)
+	if err != nil {
+		return Result{}, err
+	}
+
+	tmp, err := os.MkdirTemp("", "deploycheck-*")
+	if err != nil {
+		return Result{}, err
+	}
+	defer func() {
+		if err := os.RemoveAll(tmp); err != nil {
+			log.Printf("remove temp dir: %v", err)
+		}
+	}()
+	// 자식은 Suite에서 실행되므로 경로를 절대 경로로 넘긴다.
+	if tmp, err = filepath.Abs(tmp); err != nil {
+		return Result{}, err
+	}
+	home := filepath.Join(tmp, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		return Result{}, err
+	}
+
+	res := Result{
+		SchemaVersion: schemaVersion,
+		Service:       filepath.Base(suiteAbs),
+		Target:        target,
+		StartedAt:     time.Now().UTC(),
+		Files:         []FileResult{},
+	}
+	h := hurl{
+		path:  c.HurlPath,
+		suite: suiteAbs,
+		// HURL_* 변수와 설정 파일은 단언을 끌 수 있어 필요한 변수만 넘긴다.
+		env: []string{
+			"PATH=" + os.Getenv("PATH"),
+			"TMPDIR=" + os.TempDir(),
+			"HOME=" + home,
+			"XDG_CONFIG_HOME=" + home,
+		},
+		reportDir: filepath.Join(tmp, "report"),
+	}
+	runCtx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+	out := h.run(ctx, runCtx, target, files)
+	res.HurlVersion = out.version
+	res.Verdict, res.Reason, res.Detail = out.judged.Verdict, out.judged.Reason, out.detail
+	if out.judged.Files != nil {
+		res.Files = out.judged.Files
+	}
+	res.FinishedAt = time.Now().UTC()
+	return res, nil
+}
+
+func parseTarget(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	// 입력에 비밀번호가 있을 수 있어 오류 문구에 원문을 싣지 않는다.
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "#") {
+		return "", fmt.Errorf("%w: target은 http(s)://호스트[:포트] 형식이어야 함", ErrInput)
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+// suiteFiles는 dir 바로 아래의 .hurl 파일 이름을 이름순으로 돌려준다.
+func suiteFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("%w: suite: %w", ErrInput, err)
+	}
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && filepath.Ext(e.Name()) == ".hurl" {
+			files = append(files, e.Name())
+		}
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("%w: suite %q에 .hurl 파일이 없음", ErrInput, dir)
+	}
+	return files, nil
+}
+
+type hurl struct {
+	path      string
+	suite     string
+	env       []string
+	reportDir string
+}
+
+type outcome struct {
+	version string
+	detail  string
+	judged  Result
+}
+
+func undecidable(version string, reason Reason, detail string) outcome {
+	return outcome{version: version, detail: detail, judged: Result{Verdict: Undecidable, Reason: reason}}
+}
+
+// interrupted는 호출한 쪽의 취소와 실행 상한 초과를 구분한다.
+func interrupted(parent, runCtx context.Context) (Reason, bool) {
+	switch {
+	case parent.Err() != nil:
+		return Cancelled, true
+	case runCtx.Err() != nil:
+		return Timeout, true
+	}
+	return "", false
+}
+
+func (h hurl) run(parent, runCtx context.Context, target string, files []string) outcome {
+	path, err := exec.LookPath(h.path)
+	if err == nil {
+		path, err = filepath.Abs(path)
+	}
+	if err != nil {
+		return undecidable("", ToolMissing, err.Error())
+	}
+
+	version, err := h.version(runCtx, path)
+	if version != "" && version != HurlVersion {
+		return undecidable(version, ToolVersion, fmt.Sprintf("hurl %s, want %s", version, HurlVersion))
+	}
+	if reason, ok := interrupted(parent, runCtx); ok {
+		return undecidable(version, reason, "")
+	}
+	if err != nil {
+		return undecidable("", ToolVersion, err.Error())
+	}
+
+	args := []string{
+		"--test", "--jobs", "1", "--no-color", "--max-time", requestTimeout,
+		"--report-json", h.reportDir, "--variable", "base_url=" + target,
+	}
+	for _, f := range files {
+		args = append(args, "./"+f)
+	}
+	var stderr tail
+	cmd := h.command(runCtx, path, &stderr, args...)
+	err = cmd.Run()
+	if reason, ok := interrupted(parent, runCtx); ok {
+		return undecidable(version, reason, stderr.String())
+	}
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		return undecidable(version, ToolExit, err.Error())
+	}
+
+	report, err := readReport(filepath.Join(h.reportDir, "report.json"))
+	if err != nil {
+		return undecidable(version, ReportInvalid, err.Error())
+	}
+	out := outcome{version: version, judged: judge(cmd.ProcessState.ExitCode(), files, report)}
+	if out.judged.Verdict == Undecidable {
+		out.detail = stderr.String()
+	}
+	return out
+}
+
+func (h hurl) command(ctx context.Context, path string, stderr io.Writer, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = h.suite
+	cmd.Env = h.env
+	cmd.Stderr = stderr
+	cmd.WaitDelay = waitDelay
+	return cmd
+}
+
+// version은 `hurl --version` 첫 줄 "hurl <버전> (...)"의 버전을 읽는다.
+func (h hurl) version(ctx context.Context, path string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
+	defer cancel()
+	out, err := h.command(ctx, path, nil, "--version").Output()
+	if err != nil {
+		return "", fmt.Errorf("hurl --version: %w", err)
+	}
+	line, _, _ := strings.Cut(string(out), "\n")
+	fields := strings.Fields(line)
+	if len(fields) < 2 || fields[0] != "hurl" {
+		return "", errors.New("hurl --version: unexpected output")
+	}
+	return fields[1], nil
+}
+
+// readReport는 보고서가 없으면 nil을 돌려준다. 상한보다 1바이트 더 읽어 초과를 judge에 알린다.
+func readReport(path string) (data []byte, err error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	return io.ReadAll(io.LimitReader(f, maxReport+1))
+}
+
+// tail은 쓴 내용의 마지막 tailSize 바이트만 보관한다.
+type tail struct{ b []byte }
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if over := len(t.b) - tailSize; over > 0 {
+		t.b = t.b[over:]
+	}
+	return len(p), nil
+}
+
+func (t *tail) String() string { return strings.ToValidUTF8(string(t.b), "") }
