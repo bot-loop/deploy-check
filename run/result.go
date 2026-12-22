@@ -46,6 +46,10 @@ const (
 	DBCreate        Reason = "db_create"
 	TargetStart     Reason = "target_start"
 	TargetExit      Reason = "target_exit"
+	RequestError    Reason = "request_error"
+	BaselineNoisy   Reason = "baseline_unstable"
+	ResponseLimit   Reason = "response_limit"
+	NoComparable    Reason = "no_comparable"
 )
 
 const (
@@ -94,31 +98,37 @@ type Failure struct {
 }
 
 // RemoveResult는 dir에 남은 이전 result.json을 지운다. 없으면 아무 일도 하지 않는다.
-func RemoveResult(dir string) error {
-	err := os.Remove(filepath.Join(dir, resultFile))
+func RemoveResult(dir string) error { return RemoveFile(dir, resultFile) }
+
+// RemoveFile은 dir에 남은 이전 출력 파일 name을 지운다. 없으면 아무 일도 하지 않는다.
+func RemoveFile(dir, name string) error {
+	err := os.Remove(filepath.Join(dir, name))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	return err
 }
 
-// Pending은 임시 파일에 썼고 아직 result.json이 아닌 결과다.
+// Pending은 임시 파일에 썼고 아직 제 이름이 아닌 출력이다.
 type Pending struct{ tmp, path string }
 
-// PrepareResult는 r을 dir의 임시 파일(권한 0600)에 쓴다. Commit이나 Discard로 끝내야 한다.
-func PrepareResult(dir string, r Result) (_ *Pending, err error) {
-	data, err := json.MarshalIndent(r, "", "  ")
+// PrepareResult는 r을 result.json이 될 임시 파일에 쓴다.
+func PrepareResult(dir string, r Result) (*Pending, error) { return PrepareJSON(dir, resultFile, r) }
+
+// PrepareJSON은 v를 dir의 임시 파일(권한 0600)에 쓴다. Commit하면 name이 된다. Commit이나 Discard로 끝내야 한다.
+func PrepareJSON(dir, name string, v any) (*Pending, error) {
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
-	tmp, err := os.CreateTemp(dir, "."+resultFile+"-*")
+	tmp, err := os.CreateTemp(dir, "."+name+"-*")
 	if err != nil {
 		return nil, err
 	}
-	p := &Pending{tmp: tmp.Name(), path: filepath.Join(dir, resultFile)}
+	p := &Pending{tmp: tmp.Name(), path: filepath.Join(dir, name)}
 	_, werr := tmp.Write(append(data, '\n'))
 	if err := errors.Join(werr, tmp.Close()); err != nil {
 		return nil, errors.Join(err, p.Discard())
@@ -126,7 +136,7 @@ func PrepareResult(dir string, r Result) (_ *Pending, err error) {
 	return p, nil
 }
 
-// Commit은 임시 파일의 이름을 result.json으로 바꾼다. 실패하면 임시 파일을 지운다.
+// Commit은 임시 파일의 이름을 출력 파일 이름으로 바꾼다. 실패하면 임시 파일을 지운다.
 func (p *Pending) Commit() error {
 	if err := os.Rename(p.tmp, p.path); err != nil {
 		return errors.Join(err, p.Discard())
