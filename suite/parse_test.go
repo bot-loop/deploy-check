@@ -89,7 +89,10 @@ func TestParseRejectsUnknownSyntax(t *testing.T) {
 		"trailing request comment":   "GET {{base_url}}/a # c\n",
 		"control character":          "GET {{base_url}}/a\rskip\n",
 		"invalid utf-8":              "\xff\n",
-		"too large":                  "#" + strings.Repeat("a", maxFile),
+		// 주석 줄은 문법 규칙이 읽지 않아 인코딩과 제어 문자 검사만 거부할 수 있다.
+		"invalid utf-8 in comment":     "# \xff\nGET {{base_url}}/a\n",
+		"control character in comment": "# a\x01b\nGET {{base_url}}/a\n",
+		"too large":                    "#" + strings.Repeat("a", maxFile),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, violations := ParseFile("a.hurl", []byte(src))

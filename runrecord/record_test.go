@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -218,6 +219,23 @@ func TestAppendKeepsEarlierLines(t *testing.T) {
 	got := readLines(t, path)
 	if len(got) != 2 || got[0]["bot.deploy_check.verdict"] != "pass" || got[1]["bot.deploy_check.verdict"] != "fail" {
 		t.Errorf("spans = %v", got)
+	}
+}
+
+func TestAppendCreatesOwnerOnlyFile(t *testing.T) {
+	// umask가 그룹과 기타의 권한을 지우면 넓은 권한으로 만들어도 드러나지 않는다.
+	old := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(old) })
+	path := filepath.Join(t.TempDir(), "out", "spans.jsonl")
+	if err := Append(path, span(t, valid())); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("perm = %o, want 600", got)
 	}
 }
 

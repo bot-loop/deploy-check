@@ -515,7 +515,7 @@ deploycheck summarize --notes out/notes.json --response <응답 JSON> \
 - 로그 종류 비교: 실제 로그 수집기가 나눈 파일, `--log-settle`보다 늦게 쓰는 비동기 로그는 확인하지 않음. 비교 요청 외의 트래픽이나 주기 로그가 기존 둘에만 찍히면 `missing`이 됨. 새 버전에 보낸 요청이 연결 실패나 30초 상한으로 끝나 그 로그가 없어도 `missing`이 되고 전체 판정은 실패
 - `deploycheck suspects`의 대상: GitHub 로그인과 메신저 계정의 연결은 없음
 - `deploycheck suspects`: 정렬, 페이지 넘김, 봇 처리, 오류는 `httptest` 가짜 API로 확인함. 실제 GitHub에서는 이 저장소의 커밋 4개 범위(PR 4개, 겹침 1개)와 갈라진 브랜치(`range_not_ahead`)를 실행함. 비공개 저장소의 토큰 권한, 다른 브랜치를 거쳐 들어온 PR, 봇 PR, 3,000개 파일 PR은 실제로 확인하지 않음
-- `handle`의 관련 PR 계산: 처리기와 저장은 단위 테스트로 확인함. 실패한 Job에서 `suspects.json`까지 이어지는 명령 전체는 실행하지 않음
+- `handle`의 관련 PR 계산: 처리기와 저장은 단위 테스트로, 실패한 Job에서 `suspects.json`까지 이어지는 명령 전체는 가짜 GitHub·Kubernetes API 서버로 확인함. 실제 GitHub와 클러스터에서는 실행하지 않음
 - `deploycheck notes`: 분류, Markdown 이스케이프, 길이 제한, 저장 실패는 단위 테스트와 `httptest` 가짜 API로 확인함. 실제 GitHub에서는 이 저장소의 PR 7개 범위와 뒤집은 범위(`range_not_ahead`)를 실행함
 - `deploycheck notes`: GitHub의 `gfm` 렌더러에서 이스케이프한 멘션, URL, HTML은 글자로 남음. 제목의 `#12`, `GH-12`는 백슬래시를 붙여도 이슈 링크가 됨. 메신저 화면에서 보이는 모양과 폭 없는 공백이 모든 화면에서 멘션을 막는지는 확인하지 않음
 - `deploycheck summarize`: 문장 검사, 요청 크기 제한, 저장 실패는 녹화 응답과 가짜 모델 단위 테스트로 확인함. 실행 파일은 이 저장소의 PR 3개 범위에서 `notes`, 요청 파일, 손으로 쓴 응답 검사를 이어 실행함. 실제 모델은 부르지 않았고 형식을 지키는 비율, 지워지는 문장의 비율, 문장 내용의 정확성은 확인하지 않음. 런타임 워커가 모델 키 외의 토큰을 갖지 않는지는 `bot-runtime`에서 확인해야 함

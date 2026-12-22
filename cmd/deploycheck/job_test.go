@@ -20,12 +20,18 @@ func invokeJob(args ...string) call {
 // jobServer는 Job 생성을 거부하는 API 서버와 그 kubeconfig를 만든다.
 func jobServer(t *testing.T, requests *int) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return kubeServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		*requests++
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
 		_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","message":"denied","code":403}`))
-	}))
+	})
+}
+
+// kubeServer는 handler를 API 서버로 띄우고 context "c"가 그 서버인 kubeconfig 경로를 돌려준다.
+func kubeServer(t *testing.T, handler http.HandlerFunc) string {
+	t.Helper()
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	path := filepath.Join(t.TempDir(), "kubeconfig")
 	config := "apiVersion: v1\nkind: Config\ncurrent-context: c\nclusters:\n- {name: c, cluster: {server: \"" + srv.URL +

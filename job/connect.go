@@ -21,8 +21,11 @@ func Connect(kubeconfig, contextName string) (kubernetes.Interface, error) {
 	return kubernetes.NewForConfig(config)
 }
 
+// inClusterConfig는 테스트가 바꾼다. ServiceAccount 파일 경로가 고정이라 클러스터 밖에서는 성공시킬 수 없다.
+var inClusterConfig = rest.InClusterConfig
+
 func restConfig(kubeconfig, contextName string) (*rest.Config, error) {
-	config, err := rest.InClusterConfig()
+	config, err := inClusterConfig()
 	switch {
 	case err == nil:
 		if kubeconfig != "" || contextName != "" {
