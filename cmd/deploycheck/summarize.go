@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/bot-loop/bot-record/record"
@@ -150,7 +151,8 @@ func readNotes(path string) (notes.Notes, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return n, fmt.Errorf("%s: JSON 값은 하나여야 함", path)
 	}
-	if n.SchemaVersion != 1 || n.Service == "" || n.TargetVersion == "" || n.RulesDigest == "" || !validVerdict(n.Check.Verdict) {
+	if n.SchemaVersion != 1 || n.Service == "" || n.TargetVersion == "" || n.RulesDigest == "" ||
+		!slices.Contains([]run.Verdict{run.Pass, run.Fail, run.Undecidable}, n.Check.Verdict) {
 		return n, fmt.Errorf("%s: notes.json이 아님", path)
 	}
 	if err := errors.Join(
