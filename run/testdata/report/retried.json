@@ -1,0 +1,65 @@
+[
+  {
+    "cookies": [],
+    "entries": [
+      {
+        "asserts": [
+          {
+            "line": 2,
+            "success": true
+          },
+          {
+            "line": 2,
+            "success": false,
+            "message": "Assert status code"
+          }
+        ],
+        "calls": [],
+        "captures": [],
+        "curl_cmd": "curl --max-time 30 'http://127.0.0.1:18080/healthz'",
+        "index": 1,
+        "line": 1,
+        "time": 0
+      },
+      {
+        "asserts": [
+          {
+            "line": 2,
+            "success": true
+          },
+          {
+            "line": 2,
+            "success": true
+          }
+        ],
+        "calls": [],
+        "captures": [],
+        "curl_cmd": "curl --max-time 30 'http://127.0.0.1:18080/healthz'",
+        "index": 1,
+        "line": 1,
+        "time": 0
+      },
+      {
+        "asserts": [
+          {
+            "line": 5,
+            "success": true
+          },
+          {
+            "line": 5,
+            "success": true
+          }
+        ],
+        "calls": [],
+        "captures": [],
+        "curl_cmd": "curl --max-time 30 'http://127.0.0.1:18080/items/999'",
+        "index": 2,
+        "line": 4,
+        "time": 0
+      }
+    ],
+    "filename": "./smoke.hurl",
+    "success": true,
+    "time": 1
+  }
+]

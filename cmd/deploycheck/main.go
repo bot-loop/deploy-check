@@ -1,0 +1,37 @@
+// deploycheck는 배포 확인 명령이다.
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+// 모든 하위 명령이 같은 종료 코드를 쓴다.
+const (
+	exitPass        = 0 // 통과
+	exitFail        = 1 // 실패
+	exitUsage       = 2 // 인자나 입력 파일 오류. 실행하지 않음
+	exitUndecidable = 3 // 판정 불가
+	exitRecord      = 4 // 결과나 기록을 저장하지 못함
+)
+
+const usage = "usage: deploycheck run --suite expect/<service> --target <url> [--hurl hurl] [--out out] [--timeout 2m]"
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := dispatch(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	os.Exit(code)
+}
+
+func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "run" {
+		return runCommand(ctx, args[1:], stdout, stderr)
+	}
+	_, _ = fmt.Fprintln(stderr, usage)
+	return exitUsage
+}

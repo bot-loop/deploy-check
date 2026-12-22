@@ -1,0 +1,65 @@
+[
+  {
+    "cookies": [],
+    "entries": [
+      {
+        "asserts": [
+          {
+            "line": 2,
+            "success": true
+          },
+          {
+            "line": 2,
+            "success": true
+          }
+        ],
+        "calls": [],
+        "captures": [],
+        "curl_cmd": "curl --max-time 30 'http://127.0.0.1:18080/healthz'",
+        "index": 1,
+        "line": 1,
+        "time": 0
+      },
+      {
+        "asserts": [
+          {
+            "line": 5,
+            "success": true
+          },
+          {
+            "line": 5,
+            "success": true
+          }
+        ],
+        "calls": [],
+        "captures": [],
+        "curl_cmd": "curl --max-time 30 'http://127.0.0.1:18080/items/999'",
+        "index": 2,
+        "line": 4,
+        "time": 0
+      },
+      {
+        "asserts": [
+          {
+            "line": 9,
+            "success": true
+          },
+          {
+            "line": 9,
+            "success": false,
+            "message": "Assert status code\n  --> ./smoke.hurl:9:6\n   |\n   | GET {{base_url}}/items/999\n 9 | HTTP 200\n   |      ^^^ actual value is <404>\n   |"
+          }
+        ],
+        "calls": [],
+        "captures": [],
+        "curl_cmd": "curl --max-time 30 'http://127.0.0.1:18080/items/999'",
+        "index": 3,
+        "line": 8,
+        "time": 0
+      }
+    ],
+    "filename": "./smoke.hurl",
+    "success": false,
+    "time": 1
+  }
+]

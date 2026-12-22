@@ -1,0 +1,19 @@
+[
+  {
+    "cookies": [],
+    "entries": [
+      {
+        "asserts": [],
+        "calls": [],
+        "captures": [],
+        "curl_cmd": "curl --max-time 30 'http://127.0.0.1:18080/healthz'",
+        "index": 1,
+        "line": 1,
+        "time": 0
+      }
+    ],
+    "filename": "./smoke.hurl",
+    "success": false,
+    "time": 1
+  }
+]
