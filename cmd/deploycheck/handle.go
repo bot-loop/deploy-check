@@ -10,10 +10,10 @@ import (
 	"path/filepath"
 
 	"github.com/bot-loop/deploy-check/deployverify"
-	"github.com/bot-loop/deploy-check/ghapi"
 	"github.com/bot-loop/deploy-check/job"
 	"github.com/bot-loop/deploy-check/run"
 	"github.com/bot-loop/deploy-check/runrecord"
+	"github.com/bot-loop/deploy-check/suspects"
 	"github.com/bot-loop/deploy-check/targets"
 )
 
@@ -53,10 +53,17 @@ func handleCommand(ctx context.Context, args []string, getenv func(string) strin
 	if h.Rules, err = targets.Load(*rules); err != nil {
 		return fail(exitUsage, err)
 	}
+	ruleData, err := os.ReadFile(*rules)
+	if err != nil {
+		return fail(exitUsage, err)
+	}
 	// 이번 실행이 결과를 남기지 못해도 이전 통과 결과가 읽히지 않게 먼저 지운다.
 	for _, repo := range h.Rules.Repositories {
 		for _, s := range repo.Services {
 			if err := run.RemoveResult(filepath.Join(*out, s.Service)); err != nil {
+				return fail(exitRecord, err)
+			}
+			if err := run.RemoveFile(filepath.Join(*out, s.Service), suspectsFile); err != nil {
 				return fail(exitRecord, err)
 			}
 		}
@@ -69,15 +76,7 @@ func handleCommand(ctx context.Context, args []string, getenv func(string) strin
 	if err != nil {
 		return fail(exitUsage, err)
 	}
-	token := getenv("GITHUB_TOKEN")
-	if token == "" {
-		return fail(exitUsage, errors.New("GITHUB_TOKEN is required"))
-	}
-	apiURL := getenv("GITHUB_API_URL")
-	if apiURL == "" {
-		apiURL = "https://api.github.com"
-	}
-	api, err := ghapi.New(apiURL, token)
+	api, apiURL, err := githubClient(getenv)
 	if err != nil {
 		return fail(exitUsage, err)
 	}
@@ -88,9 +87,10 @@ func handleCommand(ctx context.Context, args []string, getenv func(string) strin
 	h.Events = eventFile(*event)
 	h.Files = deployverify.GitHubFiles{Client: api, APIURL: apiURL}
 	h.Jobs = job.Runner{Client: client}
+	h.GitHub, h.History = api, suspects.SpanDir(*out)
 
 	outcome, herr := h.Handle(ctx, task)
-	code := report(task, outcome, *out, stdout, stderr)
+	code := report(task, ruleVersion(ruleData), outcome, *out, stdout, stderr)
 	if errors.Is(herr, run.ErrInput) {
 		return fail(exitUsage, herr)
 	}
@@ -101,7 +101,7 @@ func handleCommand(ctx context.Context, args []string, getenv func(string) strin
 }
 
 // report는 무시한 것과 결과를 출력하고 <out>/<service>/에 저장한다. 종료 코드는 저장 실패, 실패, 판정 불가, 통과 순이다.
-func report(task deployverify.Task, o deployverify.Outcome, out string, stdout, stderr io.Writer) int {
+func report(task deployverify.Task, rules string, o deployverify.Outcome, out string, stdout, stderr io.Writer) int {
 	for _, i := range o.Ignored {
 		who := "event"
 		if i.Service != "" {
@@ -124,6 +124,18 @@ func report(task deployverify.Task, o deployverify.Outcome, out string, stdout, 
 		if err != nil {
 			saved = false
 			_, _ = fmt.Fprintf(stderr, "deploycheck: %s: %v\n", res.Service, err)
+		}
+	}
+	// 관련 PR 계산의 실패는 종료 코드를 바꾸지 않는다. 저장 실패만 바꾼다.
+	for _, s := range o.Suspects {
+		_, _ = fmt.Fprintf(stdout, "service: %s\n", s.Service)
+		printSuspects(stdout, stderr, s.Report, s.Err)
+		cmd := runrecord.Command{
+			BotVersion: task.BotVersion, Trigger: task.Trigger, DataScope: task.DataScope, RuleVersion: rules,
+		}
+		if err := saveSuspects(filepath.Join(out, s.Service), cmd, s.Report); err != nil {
+			saved = false
+			_, _ = fmt.Fprintf(stderr, "deploycheck: %s: %v\n", s.Service, err)
 		}
 	}
 	switch {

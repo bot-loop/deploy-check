@@ -10,6 +10,7 @@ import (
 	"github.com/bot-loop/deploy-check/job"
 	"github.com/bot-loop/deploy-check/run"
 	"github.com/bot-loop/deploy-check/runid"
+	"github.com/bot-loop/deploy-check/suspects"
 	"github.com/bot-loop/deploy-check/targets"
 )
 
@@ -42,23 +43,33 @@ type Handler struct {
 	Jobs      JobRunner
 	Image     string
 	Namespace string
+	// GitHub는 source_repository가 있는 서비스가 실패하면 관련 PR을 읽는다. nil이면 계산하지 않는다.
+	GitHub  *ghapi.Client
+	History suspects.History
 }
 
 // Outcome은 작업 하나에서 무시한 것과 실행한 결과다. 순서는 규칙 파일 순서다.
 type Outcome struct {
-	Ignored []targets.Ignored
-	Results []run.Result
+	Ignored  []targets.Ignored
+	Results  []run.Result
+	Suspects []Suspects
+}
+
+// Suspects는 실패한 서비스 하나의 관련 PR 계산이다. Err는 계산하지 못한 이유이고 확인의 판정을 바꾸지 않는다.
+type Suspects struct {
+	suspects.Report
+	Err error
 }
 
 type planned struct {
-	config job.Config
-	digest string
+	config  job.Config
+	digest  string
+	service targets.Service
 }
 
 // Handle은 버전이 바뀐 서비스마다 확인 Job을 하나씩 실행한다.
 // 모든 서비스의 버전을 읽은 뒤에 실행하므로 읽기나 추출에 실패하면 Job을 만들지 않는다.
-func (h Handler) Handle(ctx context.Context, t Task) (Outcome, error) {
-	var out Outcome
+func (h Handler) Handle(ctx context.Context, t Task) (out Outcome, _ error) {
 	if err := h.check(t); err != nil {
 		return out, err
 	}
@@ -85,11 +96,13 @@ func (h Handler) Handle(ctx context.Context, t Task) (Outcome, error) {
 			out.Ignored = append(out.Ignored, targets.Ignored{Service: s.Service, Reason: reason})
 			continue
 		}
-		plan = append(plan, planned{config: h.config(t, s, version.Target()), digest: version.Digest})
+		plan = append(plan, planned{config: h.config(t, s, version.Target()), digest: version.Digest, service: s})
 	}
 
 	jobCtx, cancel := context.WithDeadline(ctx, t.Deadline)
 	defer cancel()
+	// 관련 PR 계산이 뒤 서비스의 deadline을 쓰지 않게 Job을 모두 실행한 뒤에 한다.
+	defer func() { out.Suspects = h.suspects(jobCtx, plan, out.Results) }()
 	for _, p := range plan {
 		var res run.Result
 		if jobCtx.Err() != nil {
@@ -101,6 +114,28 @@ func (h Handler) Handle(ctx context.Context, t Task) (Outcome, error) {
 		out.Results = append(out.Results, res)
 	}
 	return out, nil
+}
+
+// suspects는 실패한 서비스의 관련 PR을 계산한다. results[i]는 plan[i]의 결과다.
+func (h Handler) suspects(ctx context.Context, plan []planned, results []run.Result) (out []Suspects) {
+	for i, res := range results {
+		s := plan[i].service
+		if h.GitHub == nil || res.Verdict != run.Fail || s.SourceRepository == "" {
+			continue
+		}
+		var failed []string
+		for _, f := range res.Files {
+			if f.Verdict == run.Fail {
+				failed = append(failed, f.Name)
+			}
+		}
+		report, err := suspects.Find(ctx, h.GitHub, suspects.Query{
+			Service: s.Service, TargetVersion: res.TargetVersion, Repository: s.SourceRepository,
+			History: h.History, Failed: failed, Paths: s.SuspectPaths,
+		})
+		out = append(out, Suspects{Report: report, Err: err})
+	}
+	return out
 }
 
 // check는 이벤트를 읽기 전에 모든 서비스의 Job이 만들어지는지 본다. 버전은 아직 몰라 자리만 채운다.
