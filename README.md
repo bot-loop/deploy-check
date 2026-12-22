@@ -14,7 +14,7 @@
 - 기대값 경로는 사람만 바꾼다. CI가 기대값 변경 PR의 사람 승인 라벨을 검사한다
 - 같은 요청을 기존 버전 둘과 새 버전에 보낸다. 기존 버전끼리 다른 필드는 노이즈로 제외하고 새 버전에서만 달라진 응답을 보고한다
 - 테스트마다 논리 DB를 분리해 공유 DB가 만드는 거짓 실패(false failure)를 막는다
-- 설정 저장소 웹훅을 받아 일회용 Kubernetes Job으로 확인을 실행한다(로컬은 kind)
+- 설정 저장소 push의 `task.v1`을 처리해 일회용 Kubernetes Job으로 확인을 실행한다(로컬은 kind). 웹훅 수신과 서명 검증은 `bot-runtime` 관문이 맡는다
 - 두 버전 사이 머지된 PR로 규칙 기반 배포 노트를 만들고, 요약 문장은 PR 번호 근거가 있을 때만 싣는다
 - 통과하면 promote를 제안한다. 승인은 `bot-approval`, 실행은 `bot-guard`가 맡는다
 
@@ -29,11 +29,14 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`, `job`, `isolated`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI | `run`, `job`, `handle`, `isolated`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 JSON Lines 저장 | 있음 |
 | `run/` | Hurl 실행, 보고 판정, 대상 버전 확인 | 있음 |
 | `runid/` | 실행 id | 있음 |
 | `job/` | 확인 Job 생성, 대기, 결과 수집, 삭제 | 있음 |
+| `targets/` | 서비스 허용 목록, push 이벤트 해석, 버전 추출 | 있음 |
+| `deployverify/` | `task.v1` 처리기, contents API 파일 읽기 | 있음 |
+| `ghapi/` | 읽기 전용 GitHub 클라이언트 | 있음 |
 | `rundb/` | 실행별 Postgres 논리 DB 생성, 삭제, 정리 | 있음 |
 | `isolate/` | DB 하나에 묶인 대상 프로그램의 확인 실행 | 있음 |
 | `internal/pgtest/` | 통합 테스트용 Postgres 컨테이너 | 있음 |
@@ -163,6 +166,47 @@ deploycheck job --service <이름> --version <버전> --image <이미지> --targ
 - 판정 불가 이유: `job_create`, `job_api`, `job_timeout`, `job_pod`, `job_result`, `version_mismatch`, `cancelled`
 - 종료 코드는 `run`과 같음
 
+## 설정 저장소 push 처리
+
+```sh
+GITHUB_TOKEN=<읽기 토큰> deploycheck handle --task task.json --event push.json --rules <파일> --image <이미지> \
+  [--namespace deploy-check] [--context <이름>] [--kubeconfig <파일>] [--out out]
+```
+
+- 기록해 둔 `task.v1`과 push 이벤트를 재생함. 네트워크 포트를 열지 않음. API 주소는 `GITHUB_API_URL`, 없으면 `https://api.github.com`
+- 버전이 바뀐 서비스마다 `job`과 같은 Job을 규칙 파일 순서로 하나씩 실행함. 실행 id는 `task_id`, 서비스, 버전에서 만들어 같은 작업의 재시도는 같은 Job을 이어서 기다림
+- 결과는 `<out>/<service>/result.json`과 `spans.jsonl`. 규칙의 모든 서비스에서 이전 `result.json`을 먼저 지움
+- `task.v1`의 `deadline`이 지나 시작하지 못한 서비스는 판정 불가(`cancelled`)
+- 모든 서비스의 버전을 읽은 뒤에 Job을 만듦. 하나라도 읽기나 추출에 실패하면 Job을 만들지 않음
+
+규칙 파일 예시는 [deploy/targets.example.yaml](deploy/targets.example.yaml). 모르는 필드는 거부함
+
+| `version` | 읽는 값 |
+|---|---|
+| `{kustomize_image: <이름>}` | `images[]`에서 `name`이 같은 항목 하나의 `newTag`와 `digest` |
+| `{pointer: <위치>, digest_pointer: <위치>}` | RFC 6901 JSON Pointer 위치의 문자열. `digest_pointer`는 선택 |
+
+- 값은 YAML 문자열만 받음. 따옴표 없는 `1.10`은 실수라 추출 오류
+- `target_version`은 태그, 태그가 없으면 다이제스트
+- 태그가 같고 다이제스트만 바뀐 커밋도 확인하지만, 버전 헤더가 태그를 싣는 대상은 이전 Pod과 새 Pod을 구분하지 못함
+
+| 무시 이유 | 조건 |
+|---|---|
+| `repository_not_allowed` | 저장소가 규칙에 없음(대소문자 구분 없음) |
+| `other_branch` | `ref`가 규칙의 브랜치가 아님 |
+| `branch_event` | 브랜치 생성·삭제 |
+| `no_matching_file` | 바뀐 파일에 규칙의 `file`이 없음. 강제 push와 커밋 2048개는 모든 파일을 비교 |
+| `removed` | `after`에 파일이 없음. 커밋을 읽을 수 있을 때만 |
+| `version_unchanged` | `before`와 `after`의 태그와 다이제스트가 같음 |
+
+| 종료 코드 | 뜻 |
+|---|---|
+| 0 | 모두 통과하거나 모두 무시 |
+| 1 | 실패한 서비스가 있음 |
+| 2 | 인자, 규칙 파일, `task.v1`, push 이벤트 오류 |
+| 3 | 실패 없이 판정 불가가 있음, 이벤트나 파일을 읽지 못함, 버전 추출 오류 |
+| 4 | 결과나 기록을 저장하지 못함. 실패·판정 불가보다 앞섬 |
+
 ## 실행별 Postgres DB로 실행
 
 ```sh
@@ -197,7 +241,7 @@ ALTER DATABASE demo_template WITH IS_TEMPLATE true ALLOW_CONNECTIONS false;
 
 ## 실행 기록
 
-`run`, `job`, `isolated`는 실행한 뒤 `<out>/spans.jsonl`에 `record.Span`(`bot-record` v0.1.1) 한 줄을 덧붙임(권한 0600). OTLP 전송은 아직 없음
+`run`, `job`, `isolated`는 실행한 뒤 `<out>/spans.jsonl`에(`handle`은 `<out>/<service>/spans.jsonl`에) `record.Span`(`bot-record` v0.1.1) 한 줄을 덧붙임(권한 0600). OTLP 전송은 아직 없음
 
 | 속성 | 값 |
 |---|---|
@@ -295,6 +339,7 @@ go test -race -v -tags kind ./job/...             # kind 클러스터 필요. CI
 - `deploycheck job`: 운영 클러스터의 admission 정책, 레지스트리 인증, NetworkPolicy, 로드 밸런서 뒤 모든 Pod의 버전, 1MiB에 가까운 결과 줄의 Pod 로그는 확인하지 않음
 - `rundb`, `demo/pgstore`: 태그 `integration` 테스트가 `postgres:18.7` 컨테이너(trust 인증, `127.0.0.1`)로 확인함. `DEPLOYCHECK_PG_IMAGE`로 이미지를 바꿈. 관리형 Postgres의 역할 구성, 비밀번호 인증, TLS 접속, 큰 템플릿의 복제 시간은 확인하지 않음
 - `deploycheck isolated`, `db-sweep`: 종료 순서와 실패 처리는 가짜 대상 프로그램과 가짜 Hurl로 확인함. 실제 Hurl과 Postgres는 `TestHurlIsolation`([측정](docs/measurements/db-isolation.md))으로 확인함. 실행 계정은 이름을 알면 다른 실행의 DB에도 접속할 수 있어 악의적인 대상을 가두는 경계가 아님
+- `deploycheck handle`: 규칙, 추출, 처리기는 단위 테스트로, 명령은 가짜 GitHub·Kubernetes API 서버로 확인함. 실제 GitHub에는 파일 읽기(`version_unchanged`, `removed`, 읽지 못하는 저장소의 거부)만 확인함. 실제 설정 저장소 push에서 Job까지의 연결, 런타임이 보내는 `task.v1`의 모양, 커밋 2048개를 넘는 실제 이벤트는 확인하지 않음(bot-runtime#38)
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. 모르는 이름이면 가능한 이름을 출력하고 종료함

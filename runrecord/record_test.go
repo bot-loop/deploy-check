@@ -266,3 +266,16 @@ func TestSpanJobReasonWithoutSuite(t *testing.T) {
 		}
 	}
 }
+
+// Attributes는 런타임이 채우는 필수 속성 여섯 개를 넣지 않는다.
+func TestAttributesLeavesRequiredToCaller(t *testing.T) {
+	s := Attributes(run.Result{Service: "demo", TargetVersion: "v2", Verdict: run.Pass, SuiteDigest: "sha256:0"})
+	for _, k := range []string{record.BotID, record.BotVersion, record.Trigger, record.TaskKey, record.ExecutionStatus, record.DataScope} {
+		if _, ok := s[k]; ok {
+			t.Errorf("%s가 있음", k)
+		}
+	}
+	if s["bot.deploy_check.service"] != "demo" || s["bot.deploy_check.target_version"] != "v2" || s[record.RuleVersion] != "sha256:0" {
+		t.Errorf("attributes = %v", s)
+	}
+}

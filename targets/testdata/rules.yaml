@@ -1,0 +1,15 @@
+schema_version: 1
+repositories:
+  - name: example/deploy-config
+    branch: main
+    services:
+      - service: demo
+        file: apps/demo/kustomization.yaml
+        version: {kustomize_image: ghcr.io/example/demo}
+        target: http://demo.demo.svc:8080/
+        probe: {path: /healthz, header: X-Demo-Version}
+      - service: orders
+        file: apps/orders/values.yaml
+        version: {pointer: /image/tag, digest_pointer: /image/digest}
+        target: http://orders.orders.svc:8080
+        probe: {path: /healthz, header: X-App-Version}

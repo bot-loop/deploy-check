@@ -1,0 +1,171 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bot-loop/deploy-check/deployverify"
+	"github.com/bot-loop/deploy-check/run"
+)
+
+type handleEnv struct {
+	args         []string
+	out          string
+	env          map[string]string
+	github, kube int
+}
+
+// newHandleEnv는 demo의 태그가 v1에서 v2로 바뀐 저장소와 Job 생성을 거부하는 클러스터를 만든다.
+func newHandleEnv(t *testing.T) *handleEnv {
+	t.Helper()
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	e := &handleEnv{out: t.TempDir()}
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.github++
+		tag := "v2"
+		if strings.HasPrefix(r.URL.Query().Get("ref"), "a") {
+			tag = "v1"
+		}
+		if strings.Contains(r.URL.Path, "orders") {
+			_, _ = fmt.Fprint(w, "image: {tag: v1}\n")
+			return
+		}
+		_, _ = fmt.Fprintf(w, "images:\n- {name: ghcr.io/example/demo, newTag: %s}\n", tag)
+	}))
+	t.Cleanup(gh.Close)
+	kubeconfig := jobServer(t, &e.kube)
+	e.env = map[string]string{"GITHUB_TOKEN": "t", "GITHUB_API_URL": gh.URL}
+	e.args = []string{
+		"--task", "../../deployverify/testdata/task.json", "--event", "../../deployverify/testdata/push.json",
+		"--rules", "../../targets/testdata/rules.yaml", "--image", "deploy-check:ci",
+		"--context", "c", "--kubeconfig", kubeconfig, "--out", e.out,
+	}
+	return e
+}
+
+func (e *handleEnv) invoke(extra ...string) call {
+	var stdout, stderr bytes.Buffer
+	code := handleCommand(context.Background(), append(e.args, extra...),
+		func(k string) string { return e.env[k] }, &stdout, &stderr)
+	return call{code, stdout.String(), stderr.String()}
+}
+
+// stale은 이전 실행이 남긴 통과 결과를 흉내 낸다.
+func (e *handleEnv) stale(t *testing.T, service string) string {
+	t.Helper()
+	path := filepath.Join(e.out, service, "result.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"verdict":"pass"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestHandleCommandRecordsResult(t *testing.T) {
+	e := newHandleEnv(t)
+	orders := e.stale(t, "orders")
+	got := e.invoke()
+	if got.code != 3 || e.kube != 1 || !strings.Contains(got.stdout, "ignored: orders: version_unchanged") ||
+		!strings.Contains(got.stdout, "service: demo\nverdict: undecidable (job_create)") {
+		t.Fatalf("got = %+v, kube = %d", got, e.kube)
+	}
+	data, err := os.ReadFile(filepath.Join(e.out, "demo", "result.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res run.Result
+	if err := json.Unmarshal(data, &res); err != nil || res.ConfigSHA != strings.Repeat("b", 40) || res.TargetVersion != "v2" {
+		t.Errorf("result = %+v, err = %v", res, err)
+	}
+	spans, err := os.ReadFile(filepath.Join(e.out, "demo", "spans.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"bot.id":"deploy-verify"`, `"bot.trigger":"bot"`, `"bot.task_key":"demo@v2"`} {
+		if !strings.Contains(string(spans), want) {
+			t.Errorf("span에 %s가 없음: %s", want, spans)
+		}
+	}
+	if _, err := os.Stat(orders); !os.IsNotExist(err) {
+		t.Errorf("무시한 서비스의 이전 결과가 남음: %v", err)
+	}
+}
+
+func TestHandleCommandInputErrors(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "task.json")
+	if err := os.WriteFile(bad, []byte(`{"bot_id":"review-bot"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, edit := range map[string]func(*handleEnv) call{
+		"bad_task":     func(e *handleEnv) call { return e.invoke("--task", bad) },
+		"missing_task": func(e *handleEnv) call { return e.invoke("--task", bad+".none") },
+		"bad_rules":    func(e *handleEnv) call { return e.invoke("--rules", bad) },
+		"bad_image":    func(e *handleEnv) call { return e.invoke("--image", "deploy-check") },
+		"no_context":   func(e *handleEnv) call { return e.invoke("--context", "") },
+		"no_token":     func(e *handleEnv) call { delete(e.env, "GITHUB_TOKEN"); return e.invoke() },
+		"no_image":     func(e *handleEnv) call { return e.invoke("--image", "") },
+		"argument":     func(e *handleEnv) call { return e.invoke("extra") },
+		"bad_event":    func(e *handleEnv) call { return e.invoke("--event", bad) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newHandleEnv(t)
+			if got := edit(e); got.code != 2 || e.github != 0 || e.kube != 0 {
+				t.Errorf("got = %+v, github = %d, kube = %d", got, e.github, e.kube)
+			}
+		})
+	}
+}
+
+func TestHandleCommandUnreadable(t *testing.T) {
+	e := newHandleEnv(t)
+	demo := e.stale(t, "demo")
+	got := e.invoke("--event", filepath.Join(t.TempDir(), "none"))
+	if _, err := os.Stat(demo); got.code != 3 || e.kube != 0 || !os.IsNotExist(err) {
+		t.Errorf("got = %+v, kube = %d, stat = %v", got, e.kube, err)
+	}
+}
+
+func TestReportExitCode(t *testing.T) {
+	task := deployverify.Task{BotVersion: "0.2.0", Trigger: "bot", DataScope: "internal"}
+	result := func(v run.Verdict) run.Result {
+		r := run.Result{Service: "s-" + string(v), TargetVersion: "v2", Verdict: v, SuiteDigest: "sha256:0", ExpectedSource: "human"}
+		if v == run.Undecidable {
+			r.Reason = run.Cancelled
+		}
+		return r
+	}
+	for want, verdicts := range map[int][]run.Verdict{
+		exitPass:        {run.Pass},
+		exitUndecidable: {run.Pass, run.Undecidable},
+		exitFail:        {run.Undecidable, run.Fail, run.Pass},
+	} {
+		var o deployverify.Outcome
+		for _, v := range verdicts {
+			o.Results = append(o.Results, result(v))
+		}
+		var buf bytes.Buffer
+		if got := report(task, o, t.TempDir(), &buf, &buf); got != want {
+			t.Errorf("%v: code = %d, want %d\n%s", verdicts, got, want, buf.String())
+		}
+	}
+	// 저장하지 못하면 판정보다 앞선다.
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	o := deployverify.Outcome{Results: []run.Result{result(run.Fail)}}
+	if got := report(task, o, file, &buf, &buf); got != exitRecord {
+		t.Errorf("code = %d\n%s", got, buf.String())
+	}
+}
