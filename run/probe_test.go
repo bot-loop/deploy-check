@@ -81,7 +81,8 @@ func TestProbeDoesNotFollowRedirect(t *testing.T) {
 	other, _ := versions(t, func(int64) string { return "v2" })
 	srv := httptest.NewServer(http.RedirectHandler(other, http.StatusFound))
 	defer srv.Close()
-	res, ran := probed(t, srv.URL, probe(1500*time.Millisecond))
+	// 따라갔다면 연속 3번을 채울 만큼 기다린다.
+	res, ran := probed(t, srv.URL, probe(3500*time.Millisecond))
 	wantJudged(t, res, Undecidable, VersionMismatch)
 	if ran {
 		t.Error("Hurl을 실행함")
