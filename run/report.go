@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/bot-loop/deploy-check/suite"
 )
 
 const maxReport = 32 << 20
@@ -28,9 +30,9 @@ type reportAssert struct {
 	Message string `json:"message"`
 }
 
-// judge는 종료 코드와 보고서로 판정을 정한다. files는 요청한 파일 이름(이름순)이고
+// judge는 종료 코드와 보고서로 판정을 정한다. files는 요청한 파일(이름순)이고
 // report가 nil이면 보고서가 없는 것이다. Result의 Verdict, Reason, Files만 채운다.
-func judge(exitCode int, files []string, report []byte) Result {
+func judge(exitCode int, files []suite.File, report []byte) Result {
 	undecidable := func(reason Reason) Result {
 		return Result{Verdict: Undecidable, Reason: reason, Files: []FileResult{}}
 	}
@@ -49,7 +51,8 @@ func judge(exitCode int, files []string, report []byte) Result {
 	byName := make(map[string]reportFile, len(parsed))
 	for _, f := range parsed {
 		name := filepath.Clean(*f.Filename)
-		if _, dup := byName[name]; dup || !slices.Contains(files, name) {
+		requested := slices.ContainsFunc(files, func(s suite.File) bool { return s.Name == name })
+		if _, dup := byName[name]; dup || !requested {
 			return undecidable(ReportMismatch)
 		}
 		byName[name] = f
@@ -64,8 +67,8 @@ func judge(exitCode int, files []string, report []byte) Result {
 	}
 
 	res := Result{Verdict: Pass, Files: make([]FileResult, 0, len(files))}
-	for _, name := range files {
-		fr := judgeFile(name, byName[name])
+	for _, file := range files {
+		fr := judgeFile(file, byName[file.Name])
 		res.Files = append(res.Files, fr)
 		switch {
 		case fr.Verdict == Fail:
@@ -104,7 +107,7 @@ func parseReport(data []byte) ([]reportFile, error) {
 	return files, nil
 }
 
-func judgeFile(name string, f reportFile) FileResult {
+func judgeFile(file suite.File, f reportFile) FileResult {
 	// 재시도한 요청은 같은 index로 이어서 남는다. 마지막 것만 유효하다.
 	var entries []reportEntry
 	for _, e := range *f.Entries {
@@ -115,7 +118,11 @@ func judgeFile(name string, f reportFile) FileResult {
 		entries = append(entries, e)
 	}
 
-	res := FileResult{Name: name, Requests: len(entries)}
+	res := FileResult{Name: file.Name, DeclaredRequests: len(file.Entries), Requests: len(entries)}
+	indexes := make(map[int]bool, len(entries))
+	for _, e := range entries {
+		indexes[*e.Index] = true
+	}
 	unchecked := len(entries) == 0
 	for _, e := range entries {
 		res.Asserts += len(*e.Asserts)
@@ -139,6 +146,9 @@ func judgeFile(name string, f reportFile) FileResult {
 		res.Verdict, res.Reason = Undecidable, RuntimeError
 	case unchecked:
 		res.Verdict, res.Reason = Undecidable, NoAssert
+	case len(indexes) != res.DeclaredRequests:
+		// 실패한 파일은 첫 실패에서 멈추므로 통과한 파일만 요청 수를 대조한다.
+		res.Verdict, res.Reason = Undecidable, EntriesMissing
 	default:
 		res.Verdict = Pass
 	}

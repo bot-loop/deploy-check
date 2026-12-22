@@ -7,9 +7,20 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/bot-loop/deploy-check/suite"
 )
 
-var smoke = []string{"smoke.hurl"}
+// files는 파일마다 요청이 requests개 적힌 기대값 목록이다.
+func files(requests int, names ...string) []suite.File {
+	out := make([]suite.File, len(names))
+	for i, name := range names {
+		out[i] = suite.File{Name: name, Entries: make([]suite.Entry, requests)}
+	}
+	return out
+}
+
+var smoke = files(2, "smoke.hurl")
 
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
@@ -68,7 +79,7 @@ func TestJudgeReportMissingOrInvalid(t *testing.T) {
 func TestJudgeMissingField(t *testing.T) {
 	wantJudged(t, judge(0, smoke, fixture(t, "missing_field")), Undecidable, ReportInvalid)
 	full := `[{"filename":"./smoke.hurl","success":true,"entries":[{"index":1,"asserts":[{"success":true,"line":2}]}]}]`
-	wantJudged(t, judge(0, smoke, []byte(full)), Pass, "")
+	wantJudged(t, judge(0, files(1, "smoke.hurl"), []byte(full)), Pass, "")
 	// 각 항목은 full에서 바꿀 부분과 필드 하나를 뺀 결과다.
 	for name, edit := range map[string][2]string{
 		"filename":       {`"filename":"./smoke.hurl",`, ""},
@@ -91,10 +102,10 @@ func TestJudgeMissingField(t *testing.T) {
 
 func TestJudgeFileSet(t *testing.T) {
 	pass := fixture(t, "pass")
-	wantJudged(t, judge(0, []string{"other.hurl", "smoke.hurl"}, pass), Undecidable, ReportMismatch)
+	wantJudged(t, judge(0, files(2, "other.hurl", "smoke.hurl"), pass), Undecidable, ReportMismatch)
 	wantJudged(t, judge(0, smoke, fixture(t, "extra_file")), Undecidable, ReportMismatch)
 	wantJudged(t, judge(0, smoke, []byte(`[]`)), Undecidable, ReportMismatch)
-	wantJudged(t, judge(0, []string{"other.hurl"}, pass), Undecidable, ReportMismatch)
+	wantJudged(t, judge(0, files(2, "other.hurl"), pass), Undecidable, ReportMismatch)
 
 	one := bytes.TrimSpace(pass)
 	one = one[1 : len(one)-1]
@@ -147,7 +158,7 @@ func TestJudgeFailBeatsUndecidable(t *testing.T) {
 	noAssert := file("a.hurl", "", true)
 	runtimeErr := file("b.hurl", "", false)
 	failed := file("c.hurl", `{"success":false,"line":2}`, false)
-	names := []string{"a.hurl", "b.hurl", "c.hurl"}
+	names := files(1, "a.hurl", "b.hurl", "c.hurl")
 
 	got := judge(3, names, []byte("["+failed+","+runtimeErr+","+noAssert+"]"))
 	wantJudged(t, got, Fail, "")
@@ -157,4 +168,21 @@ func TestJudgeFailBeatsUndecidable(t *testing.T) {
 	// 판정 불가만 있으면 이름순 첫 파일의 이유를 쓴다.
 	got = judge(3, names[:2], []byte("["+runtimeErr+","+noAssert+"]"))
 	wantJudged(t, got, Undecidable, NoAssert)
+}
+
+func TestJudgeEntriesMissing(t *testing.T) {
+	for _, declared := range []int{1, 3} {
+		got := judge(0, files(declared, "smoke.hurl"), fixture(t, "pass"))
+		wantJudged(t, got, Undecidable, EntriesMissing)
+		if f := got.Files[0]; f.Requests != 2 || f.DeclaredRequests != declared {
+			t.Fatalf("file = %+v", f)
+		}
+	}
+	// 같은 index가 떨어져 두 번 나와도 서로 다른 요청 수로 센다.
+	repeated := `[{"filename":"./smoke.hurl","success":true,"entries":[` +
+		`{"index":1,"asserts":[{"success":true,"line":2}]},{"index":2,"asserts":[{"success":true,"line":5}]},` +
+		`{"index":1,"asserts":[{"success":true,"line":2}]}]}]`
+	wantJudged(t, judge(0, files(3, "smoke.hurl"), []byte(repeated)), Undecidable, EntriesMissing)
+	// 실패한 파일은 첫 실패에서 멈추므로 요청 수를 대조하지 않는다.
+	wantJudged(t, judge(4, files(9, "smoke.hurl"), fixture(t, "assert_failed")), Fail, "")
 }

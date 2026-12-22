@@ -37,7 +37,7 @@ exit ` + exit + "\n"
 }
 
 const (
-	passReport = `[{"filename":"./smoke.hurl","success":true,"entries":[{"index":1,"asserts":[{"success":true,"line":2}]}]}]`
+	passReport = `[{"filename":"./smoke.hurl","success":true,"entries":[{"index":1,"asserts":[{"success":true,"line":2}]},{"index":2,"asserts":[{"success":true,"line":5}]}]}]`
 	failReport = `[{"filename":"./smoke.hurl","success":false,"entries":[{"index":1,"asserts":[{"success":false,"line":2,"message":"first\n::error::second\r::error::third\r\n##[error]fourth"}]}]}]`
 )
 
@@ -74,7 +74,7 @@ func TestRunCommandExitCodes(t *testing.T) {
 	}{
 		"pass": {
 			fakeHurl(t, passReport, "0", ""), exitPass, "pass",
-			[]string{"verdict: pass\n", "smoke.hurl: pass (requests 1, asserts 1)\n"},
+			[]string{"verdict: pass\n", "smoke.hurl: pass (requests 2, asserts 2)\n"},
 		},
 		"fail": {
 			fakeHurl(t, failReport, "4", ""), exitFail, "fail",
@@ -157,5 +157,20 @@ func TestRunCommandCannotWriteResult(t *testing.T) {
 	got := invoke(runArgs(fakeHurl(t, passReport, "0", block), out)...)
 	if got.code != exitRecord {
 		t.Fatalf("code = %d, stderr = %s", got.code, got.stderr)
+	}
+}
+
+func TestRunCommandRejectsLintViolation(t *testing.T) {
+	out := t.TempDir()
+	ran := filepath.Join(t.TempDir(), "ran")
+	got := invoke("--suite", "../../suite/testdata/violations/option/svc", "--target", "http://127.0.0.1:1",
+		"--hurl", fakeHurl(t, passReport, "0", "touch "+ran), "--out", out)
+	if got.code != exitUsage || !strings.Contains(got.stderr, "\nsvc/skip.hurl:3: option: ") {
+		t.Fatalf("code = %d, stderr = %s", got.code, got.stderr)
+	}
+	for _, path := range []string{ran, filepath.Join(out, "result.json")} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s exists (%v)", path, err)
+		}
 	}
 }

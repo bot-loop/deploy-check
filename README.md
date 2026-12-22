@@ -29,8 +29,9 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`만 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | `run`, `lint`만 있음 |
 | `run/` | Hurl 실행과 보고 판정 | 있음 |
+| `suite/` | 기대값 디렉터리 읽기와 lint | 있음 |
 | `compare/` | 기존 둘·새 버전 3자 응답 비교 | 계획 |
 | `notes/` | 배포 노트 생성 | 계획 |
 | `expect/` | 서비스별 기대값 Hurl 파일(사람만 수정) | 계획 |
@@ -38,6 +39,32 @@
 | `cmd/demo/` | 데모 서비스 실행 파일 | 있음 |
 | `deploy/` | kind·Kubernetes Job 매니페스트 | 계획 |
 | `docs/` | 설계 메모, 측정 결과 | [v0.1 계약](docs/design/v0.1.md)만 있음 |
+
+## 기대값 형식
+
+```text
+expect/<service>/meta.yaml
+expect/<service>/<이름>.hurl
+```
+
+```yaml
+service: demo              # 디렉터리 이름과 같아야 함
+owner: platform-team       # 담당 팀. 소문자·숫자·하이픈 3~40자
+expected_source: human     # v0.1은 human만 허용
+```
+
+```sh
+go run ./cmd/deploycheck lint [--root expect]
+```
+
+- 서비스 이름과 `.hurl` 파일 이름은 `^[a-z0-9][a-z0-9-]{0,62}$`. 디렉터리에는 `meta.yaml`과 `.hurl` 일반 파일만 둠
+- 위반은 표준 출력에 `<파일>:<줄>: <규칙>: <설명>`, 서비스 수와 위반 수는 표준 오류에 씀
+- 모든 요청에 응답 줄과 상태 코드를 적음(`*` 불가). 서비스마다 4xx를 기대하는 요청이 하나 이상 있어야 함
+- URL은 `{{base_url}}/`로 시작함. `base_url`은 캡처할 수 없음(캡처가 실행 인자의 값을 덮어씀)
+- `[Options]`는 `compressed`, `delay`, `location`, `max-redirs`만 허용함
+- Hurl 문법의 일부만 받음. 본문은 JSON만 되고 XML, 여러 줄 문자열, `file,`, `base64,`, `hex,`는 `syntax` 위반
+- 헤더 이름은 영문자·숫자·하이픈, `[Query]`·`[Form]`·`[Cookies]`·`[Captures]`·`[Options]`의 이름은 밑줄까지 허용함
+- 규칙 이름: `meta_missing`, `meta_invalid`, `name`, `unexpected_file`, `syntax`, `no_request`, `no_assert`, `status_wildcard`, `no_failure_path`, `target`, `option`
 
 ## 실행과 판정
 
@@ -48,7 +75,10 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 
 - Hurl 8.1.0만 판정함. 다른 버전은 판정 불가. 설치는 [Hurl 설치 문서](https://github.com/Orange-OpenSource/hurl/blob/8.1.0/docs/installation.md)를 따름
 - `--target`은 `http(s)://호스트[:포트]`. 경로, 쿼리, 사용자 정보가 있으면 거부함
-- `--suite` 바로 아래의 `.hurl` 파일을 이름순으로 하나씩 실행함. 요청 하나의 상한은 30초
+- 실행 전에 `--suite`를 lint함. 위반이 있으면 모두 출력하고 Hurl을 실행하지 않음
+- `--suite`의 `.hurl` 파일을 이름순으로 하나씩 실행함. 요청 하나의 상한은 30초
+- 통과한 파일에서 실행된 요청 수가 파일에 적힌 수(`declared_requests`)와 다르면 판정 불가(`entries_missing`)
+- 결과에 `suite_digest`(`meta.yaml`과 `.hurl`의 이름·내용 해시)와 `expected_source`를 남김
 - Hurl에는 `PATH`, `TMPDIR`, 빈 `HOME`과 `XDG_CONFIG_HOME`만 넘김. 프록시 변수를 넘기지 않아 대상에 직접 연결함
 - 결과는 `<out>/result.json`(권한 0600)과 표준 출력에 남김. 시작할 때 이전 `result.json`을 지움
 - 상태나 버전 단언이 틀리면 Hurl이 그 요청의 나머지 단언을 평가하지 않아 실패 목록에 뒤 단언이 없을 수 있음
@@ -57,9 +87,9 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 | 종료 코드 | 뜻 |
 |---|---|
 | 0 | 통과 |
-| 1 | 실패(단언 실패) |
-| 2 | 인자나 입력 오류. 실행하지 않음 |
-| 3 | 판정 불가(도구 없음·버전 다름, 시간 초과, 보고 없음·불일치, 연결 실패, 단언 없는 요청) |
+| 1 | 실패(단언 실패, `lint` 위반) |
+| 2 | 인자나 입력 오류. 실행하지 않음(`run`의 lint 위반 포함, `lint`의 서비스 0개·읽기 실패 포함) |
+| 3 | 판정 불가(도구 없음·버전 다름, 시간 초과, 보고 없음·불일치, 연결 실패, 단언 없는 요청, 요청 수 불일치) |
 | 4 | 결과를 저장하지 못함 |
 
 `go run`은 0이 아닌 종료 코드를 모두 1로 바꾸므로 코드를 구분하려면 빌드한 파일로 실행함
@@ -100,6 +130,8 @@ go test -race -tags hurl ./run/...   # Hurl 8.1.0 필요. CI `hurl` job도 실�
 - 데모 서비스의 없는 경로(404)와 메서드(405)는 `http.ServeMux` 기본 응답이라 `Content-Type`이 `text/plain`. `X-Demo-Version` 헤더는 있음
 - `deploycheck run`: 판정 규칙은 보고 fixture와 셸 스크립트 가짜 Hurl로 확인함. 실제 Hurl 8.1.0은 태그 `hurl` 테스트 4개(통과, 실패, 연결 거부, `HURL_NO_ASSERT` 차단)로 데모 서비스에 실행함
 - `deploycheck run`: 원격 대상, TLS 대상, 32MiB에 가까운 실제 보고는 확인하지 않음
+- `deploycheck lint`: 규칙마다 위반 예시와 통과 예시(`suite/testdata/`)로 확인함. 설계 문서의 `expect/demo` 초안은 로컬에서 lint를 통과하고 Hurl 8.1.0으로 데모 서비스에 실행해 통과함. 캡처가 `--variable base_url`을 덮어쓰는 동작도 Hurl 8.1.0으로 확인함
+- `deploycheck lint`: Hurl 문법 전체와 대조하지 않음. 허용 범위 밖의 올바른 Hurl 파일은 `syntax` 위반이 됨
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. 모르는 이름이면 가능한 이름을 출력하고 종료함

@@ -19,7 +19,8 @@ const (
 	exitRecord      = 4 // 결과나 기록을 저장하지 못함
 )
 
-const usage = "usage: deploycheck run --suite expect/<service> --target <url> [--hurl hurl] [--out out] [--timeout 2m]"
+const usage = `usage: deploycheck run --suite expect/<service> --target <url> [--hurl hurl] [--out out] [--timeout 2m]
+       deploycheck lint [--root expect]`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -29,8 +30,13 @@ func main() {
 }
 
 func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "run" {
-		return runCommand(ctx, args[1:], stdout, stderr)
+	if len(args) > 0 {
+		switch args[0] {
+		case "run":
+			return runCommand(ctx, args[1:], stdout, stderr)
+		case "lint":
+			return lintCommand(ctx, args[1:], stdout, stderr)
+		}
 	}
 	_, _ = fmt.Fprintln(stderr, usage)
 	return exitUsage
