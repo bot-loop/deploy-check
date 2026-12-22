@@ -29,7 +29,7 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI | `run`, `job`, `handle`, `isolated`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI | `run`, `job`, `handle`, `isolated`, `compare`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 JSON Lines 저장 | 있음 |
 | `run/` | Hurl 실행, 보고 판정, 대상 버전 확인 | 있음 |
 | `runid/` | 실행 id | 있음 |
@@ -44,7 +44,7 @@
 | `mutate/` | 돌연변이 거짓 통과율 측정 | 있음 |
 | `guard/` | 기대값 변경의 승인 확인과 약해진 단언 표시 | 있음 |
 | `.github/CODEOWNERS` | `expect/`, `.github/`, `guard/`, `suite/`의 리뷰 담당 | 있음 |
-| `compare/` | 기존 둘·새 버전 3자 응답 비교 | 계획 |
+| `compare/` | 기존 둘·새 버전 3자 응답 비교 | 있음 |
 | `notes/` | 배포 노트 생성 | 계획 |
 | `expect/` | 서비스별 기대값 Hurl 파일(사람만 수정) | 계획 |
 | `demo/` | 로컬 확인용 데모 서비스, 돌연변이 스위치, Postgres 주문 저장소(`demo/pgstore`) | 있음 |
@@ -239,6 +239,52 @@ ALTER DATABASE demo_template WITH IS_TEMPLATE true ALLOW_CONNECTIONS false;
 
 데모 서비스는 `DATABASE_URL`이 있으면 주문을 저장하고 `GET /orders`를 제공함. 접속하지 못하면 종료 코드 1
 
+## 3자 응답 비교
+
+```sh
+go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
+"${TMPDIR:-/tmp}/deploycheck" compare --primary <url> --secondary <url> --candidate <url> --requests <파일> \
+  --target-version <버전> --bot-version <버전> --trigger <human|schedule|interject|bot> --data-scope internal \
+  [--repeat 3] [--timeout 5m] [--allow-writes] [--out out]
+```
+
+- `primary`와 `secondary`는 기존 버전 둘, `candidate`는 새 버전. 세 주소의 호스트와 포트는 서로 달라야 함
+- 요청마다 primary → candidate → secondary 순서로 `--repeat`번(1~10) 보냄
+- 응답을 `status`, `content-type`, `body:<JSON Pointer>`로 나누고 타입과 값을 따로 비교함. JSON이 아닌 본문은 `body` 하나이고 값은 SHA-256
+- 기존 둘이 한 번이라도 다른 부분은 잡음. 기존 둘이 같고 새 버전만 다르면 차이(실패). 새 버전이 더한 필드도 차이
+- 의도한 변경도 실패로 나옴. 옳고 그름은 사람이 보고를 보고 정함
+
+요청 파일. 예: [`compare/testdata/requests/demo.yaml`](compare/testdata/requests/demo.yaml)
+
+```yaml
+schema_version: 1
+service: demo
+requests:
+  - {name: items, method: GET, path: /items}
+  - name: order
+    method: POST
+    path: /orders
+    headers: {X-Request-Source: deploy-check}
+    json: {item_id: 1, quantity: 2}
+```
+
+- 요청 이름은 `^[a-z0-9][a-z0-9-]{0,62}$`이고 중복 불가. `path`는 `/` 하나로 시작함
+- 메서드는 `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`. `GET`, `HEAD` 외의 요청은 `--allow-writes`가 있어야 보냄. 쓰기 비교는 버전마다 DB를 나눈 테스트 환경에서만 씀
+- `Authorization`, `Cookie`, `Host` 헤더는 거부함
+- 요청 하나의 상한은 30초, 응답 본문 1MiB, 응답 하나의 사실 20,000개. 리다이렉트를 따라가지 않고 프록시를 쓰지 않음
+
+| 순서 | 조건 | 요청의 판정 |
+|---|---|---|
+| 1 | 연결 실패, 시간 초과, 본문 읽기 실패 | `undecidable`(`request_error`, 전체 상한은 `timeout`, 취소는 `cancelled`) |
+| 2 | 응답이나 사실의 상한 초과 | `undecidable`(`response_limit`) |
+| 3 | `status`가 잡음 | `undecidable`(`baseline_unstable`) |
+| 4 | 차이가 있음 | `fail` |
+| 5 | JSON 본문이 있는데 잡음 없는 본문 사실이 0개 | `undecidable`(`no_comparable`) |
+| 6 | 그 밖 | `pass` |
+
+- `<out>/compare.json`(권한 0600)에 요청별 잡음 필드와 차이(필드, 타입·값, 세 값, 나온 횟수)를 씀. 값은 200자까지
+- 종료 코드는 `run`과 같음(0 통과, 1 실패, 2 인자·요청 파일 오류, 3 판정 불가, 4 저장 실패)
+
 ## 실행 기록
 
 `run`, `job`, `isolated`는 실행한 뒤 `<out>/spans.jsonl`에(`handle`은 `<out>/<service>/spans.jsonl`에) `record.Span`(`bot-record` v0.1.1) 한 줄을 덧붙임(권한 0600). OTLP 전송은 아직 없음
@@ -264,6 +310,7 @@ ALTER DATABASE demo_template WITH IS_TEMPLATE true ALLOW_CONNECTIONS false;
 - 응답 값, 실패 문구, 대상 주소는 span에 넣지 않음
 - Job이 결과를 내기 전에 끝난 판정 불가(`job_*`, 그때의 `cancelled`)는 기대값을 알 수 없어 `bot.expected_source`와 `bot.rule_version`이 없음
 - 인자 오류처럼 실행 전에 거부한 호출은 span을 남기지 않음
+- `compare`의 span은 `bot.expected_source: previous_run`, `bot.rule_version`은 요청 파일의 SHA-256, `bot.deploy_check.kind: compare`이고 `difference_count`, `noise_count`를 더함. `run_id`, `version_checked`, `cleanup`은 없음. 판정 불가의 `reason`은 첫 판정 불가 요청의 이유
 
 ## 거짓 통과율 측정
 
@@ -340,6 +387,8 @@ go test -race -v -tags kind ./job/...             # kind 클러스터 필요. CI
 - `rundb`, `demo/pgstore`: 태그 `integration` 테스트가 `postgres:18.7` 컨테이너(trust 인증, `127.0.0.1`)로 확인함. `DEPLOYCHECK_PG_IMAGE`로 이미지를 바꿈. 관리형 Postgres의 역할 구성, 비밀번호 인증, TLS 접속, 큰 템플릿의 복제 시간은 확인하지 않음
 - `deploycheck isolated`, `db-sweep`: 종료 순서와 실패 처리는 가짜 대상 프로그램과 가짜 Hurl로 확인함. 실제 Hurl과 Postgres는 `TestHurlIsolation`([측정](docs/measurements/db-isolation.md))으로 확인함. 실행 계정은 이름을 알면 다른 실행의 DB에도 접속할 수 있어 악의적인 대상을 가두는 경계가 아님
 - `deploycheck handle`: 규칙, 추출, 처리기는 단위 테스트로, 명령은 가짜 GitHub·Kubernetes API 서버로 확인함. 실제 GitHub에는 파일 읽기(`version_unchanged`, `removed`, 읽지 못하는 저장소의 거부)만 확인함. 실제 설정 저장소 push에서 Job까지의 연결, 런타임이 보내는 `task.v1`의 모양, 커밋 2048개를 넘는 실제 이벤트는 확인하지 않음(bot-runtime#38)
+- `deploycheck compare`: `httptest` 서버 셋으로 잡음·차이 구분과 상태·필드 돌연변이 14개의 실패, `delay-time`의 통과를 확인함. 실행 파일은 데모 서비스 셋(`field-items`)에 실행해 `/total` 누락을 확인함
+- `deploycheck compare`: 실제 서비스에서 반복 3회가 잡음을 모두 찾는지, 순서가 매번 다른 배열, 세 버전이 DB를 함께 쓸 때의 쓰기 영향, TLS 대상은 확인하지 않음. 이름과 IP처럼 표기가 다른 같은 서버는 주소 검사가 알아내지 못함. 버전 확인(`version_mismatch`)은 하지 않음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. 모르는 이름이면 가능한 이름을 출력하고 종료함

@@ -1,0 +1,17 @@
+schema_version: 1
+service: demo
+requests:
+  - {name: health, method: GET, path: /healthz}
+  - {name: items, method: GET, path: /items}
+  - {name: item, method: GET, path: /items/1}
+  - {name: item-missing, method: GET, path: /items/999}
+  - name: order
+    method: POST
+    path: /orders
+    headers: {X-Request-Source: deploy-check}
+    json: {item_id: 1, quantity: 2}
+  - name: order-invalid
+    method: POST
+    path: /orders
+    json: {quantity: 2}
+  - {name: time, method: GET, path: /time}

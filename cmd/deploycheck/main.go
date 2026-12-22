@@ -32,6 +32,10 @@ const usage = `usage: deploycheck run --suite expect/<service> --target <url> --
        deploycheck isolated --suite expect/<service> --db-template <database> --target-version <version>
                        --bot-version <version> --trigger <human|schedule|interject|bot> --data-scope internal
                        [--hurl hurl] [--out out] [--timeout 2m] -- <program> [args...]
+       deploycheck compare --primary <url> --secondary <url> --candidate <url> --requests <file>
+                       --target-version <version> --bot-version <version>
+                       --trigger <human|schedule|interject|bot> --data-scope internal
+                       [--repeat 3] [--timeout 5m] [--allow-writes] [--out out]
        deploycheck db-sweep [--older-than 1h] [--dry-run]
        deploycheck lint [--root expect]
        deploycheck expect-guard --repo <owner/name> --pr <number> --head <sha> [--base HEAD] [--root expect] [--summary <file>]
@@ -55,6 +59,8 @@ func dispatch(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 			return handleCommand(ctx, args[1:], os.Getenv, stdout, stderr)
 		case "isolated":
 			return isolatedCommand(ctx, args[1:], os.Getenv, stdout, stderr)
+		case "compare":
+			return compareCommand(ctx, args[1:], stdout, stderr)
 		case "db-sweep":
 			return dbSweepCommand(ctx, args[1:], os.Getenv, stdout, stderr)
 		case "lint":
