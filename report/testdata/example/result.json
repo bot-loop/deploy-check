@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "service": "demo",
+  "target": "http://127.0.0.1:20001",
+  "target_version": "v2",
+  "suite_digest": "sha256:3736badf836b25e9a32c563d80b0fae336600d55497f57995da6c9551c112d05",
+  "expected_source": "human",
+  "hurl_version": "8.1.0",
+  "started_at": "2026-01-02T03:04:05Z",
+  "finished_at": "2026-01-02T03:04:06Z",
+  "verdict": "fail",
+  "files": [
+    {
+      "name": "health.hurl",
+      "verdict": "pass",
+      "requests": 1,
+      "declared_requests": 1,
+      "asserts": 4
+    },
+    {
+      "name": "items.hurl",
+      "verdict": "fail",
+      "requests": 1,
+      "declared_requests": 3,
+      "asserts": 4,
+      "failures": [
+        {
+          "request": 1,
+          "line": 4,
+          "message": "Assert failure\n  --\u003e ./items.hurl:4:0\n   |\n   | GET {{base_url}}/items\n   | ...\n 4 | jsonpath \"$.total\" == 3\n   |   actual:   none\n   |   expected: integer \u003c3\u003e\n   |"
+        }
+      ]
+    },
+    {
+      "name": "orders.hurl",
+      "verdict": "pass",
+      "requests": 2,
+      "declared_requests": 2,
+      "asserts": 8
+    },
+    {
+      "name": "time.hurl",
+      "verdict": "pass",
+      "requests": 1,
+      "declared_requests": 1,
+      "asserts": 3
+    }
+  ],
+  "version_checked": false
+}

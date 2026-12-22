@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "service": "demo",
+  "target_version": "v2",
+  "repository": "example/demo",
+  "from": "v1",
+  "to": "v2",
+  "direct_commits": 1,
+  "pull_requests": [
+    {
+      "number": 12,
+      "title": "fix: 상품 목록 응답 정리",
+      "url": "https://github.com/example/demo/pull/12",
+      "author": "update-bot",
+      "merged_at": "2026-01-02T02:00:00Z",
+      "overlap": [
+        "items.hurl"
+      ]
+    },
+    {
+      "number": 11,
+      "title": "feat: 주문 거부 사유 추가",
+      "url": "https://github.com/example/demo/pull/11",
+      "author": "dev-a",
+      "merged_at": "2026-01-02T01:00:00Z",
+      "overlap": []
+    }
+  ],
+  "recipients": [
+    {
+      "login": "dev-b",
+      "role": "merger",
+      "pull_requests": [
+        12
+      ]
+    },
+    {
+      "login": "dev-a",
+      "role": "author",
+      "pull_requests": [
+        11
+      ]
+    }
+  ]
+}

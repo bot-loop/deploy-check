@@ -16,6 +16,7 @@
 - 테스트마다 논리 DB를 분리해 공유 DB가 만드는 거짓 실패(false failure)를 막는다
 - 설정 저장소 push의 `task.v1`을 처리해 일회용 Kubernetes Job으로 확인을 실행한다(로컬은 kind). 웹훅 수신과 서명 검증은 `bot-runtime` 관문이 맡는다
 - 두 버전 사이 머지된 PR로 규칙 기반 배포 노트를 만들고, 요약 문장은 PR 번호 근거가 있을 때만 싣는다
+- 확인, 비교, 알림 대상, 노트의 결과 파일을 `report.json` 하나로 모은다([보고 형식](docs/report-format.md))
 - 통과하면 promote를 제안한다. 승인은 `bot-approval`, 실행은 `bot-guard`가 맡는다
 
 ## 하지 않는 일
@@ -29,7 +30,7 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI | `run`, `job`, `handle`, `isolated`, `compare`, `suspects`, `notes`, `summarize`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI | `run`, `job`, `handle`, `isolated`, `compare`, `suspects`, `notes`, `summarize`, `report`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 JSON Lines 저장 | 있음 |
 | `run/` | Hurl 실행, 보고 판정, 대상 버전 확인 | 있음 |
 | `runid/` | 실행 id | 있음 |
@@ -49,11 +50,12 @@
 | `compare/` | 기존 둘·새 버전 3자 응답 비교와 로그 종류 비교 | 있음 |
 | `notes/` | 배포 노트 분류 규칙과 Markdown | 있음 |
 | `summary/` | 모델 요청과 요약 문장의 PR 번호 근거 검사(표준 라이브러리만 씀) | 있음 |
+| `report/` | 결과 파일을 `report.json`의 내용으로 모음 | 있음 |
 | `expect/` | 서비스별 기대값 Hurl 파일(사람만 수정) | 계획 |
 | `demo/` | 로컬 확인용 데모 서비스, 돌연변이 스위치, Postgres 주문 저장소(`demo/pgstore`) | 있음 |
 | `cmd/demo/` | 데모 서비스 실행 파일 | 있음 |
 | `deploy/` | Job·권한 매니페스트, 이미지, [kind 사용법](deploy/kind/README.md) | 있음 |
-| `docs/` | 설계 메모, 측정 결과 | [v0.1 계약](docs/design/v0.1.md), [v0.2 계약](docs/design/v0.2.md), [DB 격리 측정](docs/measurements/db-isolation.md) |
+| `docs/` | 설계 메모, 측정 결과 | [v0.1 계약](docs/design/v0.1.md), [v0.2 계약](docs/design/v0.2.md), [DB 격리 측정](docs/measurements/db-isolation.md), [보고 형식](docs/report-format.md)과 [예시](docs/examples/report.json) |
 
 ## 기대값 형식
 
@@ -309,6 +311,17 @@ deploycheck compare ... --primary-log <파일> --secondary-log <파일> --candid
 - 전체 판정은 응답과 로그를 합침. 하나라도 실패면 실패
 - 파일만 읽음. 클러스터에서는 로그 수집기가 버전별로 나눠 둔 파일을 씀
 
+## 보고 모음
+
+```sh
+deploycheck report [--out out] [--require-compare]
+```
+
+- `<out>`의 `result.json`(필수), `compare.json`, `suspects.json`, `notes.json`을 읽어 `report.json`(권한 0600)을 씀. 확인을 새로 실행하지 않고 span도 남기지 않음
+- 기대값이나 비교에 실패가 있으면 `fail`, 없고 판정 불가가 있으면 `undecidable`. `--require-compare`는 비교 결과가 없는 통과를 `undecidable`(`compare_missing`)로 바꿈
+- 종료 코드는 전체 판정을 따름(0, 1, 3). 인자·파일 읽기·대조 오류는 2, 저장 실패는 4
+- 필드와 이유 코드는 [보고 형식](docs/report-format.md)
+
 ## 실행 기록
 
 `run`, `job`, `isolated`는 실행한 뒤 `<out>/spans.jsonl`에(`handle`은 `<out>/<service>/spans.jsonl`에) `record.Span`(`bot-record` v0.1.1) 한 줄을 덧붙임(권한 0600). OTLP 전송은 아직 없음
@@ -390,7 +403,7 @@ golangci-lint run --build-tags hurl,integration,kind ./...
 go test -race ./...
 go test -race -tags integration ./rundb/... ./demo/...                  # Docker 필요. CI `check` job도 실행
 go test -race -v -tags 'hurl integration' -run TestHurlIsolation ./isolate/...   # Hurl 8.1.0과 Docker. CI `hurl` job도 실행
-go test -race -tags hurl ./run/... ./mutate/...   # Hurl 8.1.0 필요. CI `hurl` job도 실행
+go test -race -tags hurl ./run/... ./mutate/... ./report/...   # Hurl 8.1.0 필요. CI `hurl` job도 실행
 go test -race -v -tags kind ./job/...             # kind 클러스터 필요. CI `kind` job도 실행
 ```
 
@@ -498,12 +511,15 @@ deploycheck summarize --notes out/notes.json --response <응답 JSON> \
 - `deploycheck compare`: 실제 서비스에서 반복 3회가 잡음을 모두 찾는지, 순서가 매번 다른 배열, 세 버전이 DB를 함께 쓸 때의 쓰기 영향, TLS 대상은 확인하지 않음. 이름과 IP처럼 표기가 다른 같은 서버는 주소 검사가 알아내지 못함. 버전 확인(`version_mismatch`)은 하지 않음
 - 로그 종류 비교: `httptest`로 감싼 데모 서비스 셋에서 로그 5종을 하나씩 빼면 그 종류가 `missing`이고 같은 버전 셋은 차이 0건임을 확인함. 실행 파일 확인은 데모 서비스 셋(`DEMO_DROP_LOG=order_created`)에서 함
 - 로그 종류 비교: 실제 로그 수집기가 나눈 파일, `--log-settle`보다 늦게 쓰는 비동기 로그는 확인하지 않음. 비교 요청 외의 트래픽이나 주기 로그가 기존 둘에만 찍히면 `missing`이 됨. 새 버전에 보낸 요청이 연결 실패나 30초 상한으로 끝나 그 로그가 없어도 `missing`이 되고 전체 판정은 실패
+- `deploycheck suspects`의 대상: GitHub 로그인과 메신저 계정의 연결은 없음
 - `deploycheck suspects`: 정렬, 페이지 넘김, 봇 처리, 오류는 `httptest` 가짜 API로 확인함. 실제 GitHub에서는 이 저장소의 커밋 4개 범위(PR 4개, 겹침 1개)와 갈라진 브랜치(`range_not_ahead`)를 실행함. 비공개 저장소의 토큰 권한, 다른 브랜치를 거쳐 들어온 PR, 봇 PR, 3,000개 파일 PR은 실제로 확인하지 않음
 - `handle`의 관련 PR 계산: 처리기와 저장은 단위 테스트로 확인함. 실패한 Job에서 `suspects.json`까지 이어지는 명령 전체는 실행하지 않음
 - `deploycheck notes`: 분류, Markdown 이스케이프, 길이 제한, 저장 실패는 단위 테스트와 `httptest` 가짜 API로 확인함. 실제 GitHub에서는 이 저장소의 PR 7개 범위와 뒤집은 범위(`range_not_ahead`)를 실행함
 - `deploycheck notes`: GitHub의 `gfm` 렌더러에서 이스케이프한 멘션, URL, HTML은 글자로 남음. 제목의 `#12`, `GH-12`는 백슬래시를 붙여도 이슈 링크가 됨. 메신저 화면에서 보이는 모양과 폭 없는 공백이 모든 화면에서 멘션을 막는지는 확인하지 않음
 - `deploycheck summarize`: 문장 검사, 요청 크기 제한, 저장 실패는 녹화 응답과 가짜 모델 단위 테스트로 확인함. 실행 파일은 이 저장소의 PR 3개 범위에서 `notes`, 요청 파일, 손으로 쓴 응답 검사를 이어 실행함. 실제 모델은 부르지 않았고 형식을 지키는 비율, 지워지는 문장의 비율, 문장 내용의 정확성은 확인하지 않음. 런타임 워커가 모델 키 외의 토큰을 갖지 않는지는 `bot-runtime`에서 확인해야 함
 - `deploycheck summarize`: PR 제목만으로 256KiB를 넘는 범위는 요청을 만들지 못하고 종료 코드 2. 실제 범위에서는 겪지 않음
+- `deploycheck report`: 판정 합치기와 입력 거부는 단위 테스트로 확인함. 태그 `hurl` 테스트 `TestHurlExampleShape`가 Hurl 8.1.0, 데모 서비스 셋, 가짜 GitHub API로 만든 보고와 예시 JSON의 키와 타입을 대조함. 로그를 비교한 보고와 판정 불가 보고의 모양은 예시에 없음. 다음 단계 저장소가 이 형식을 읽는지는 읽는 쪽 코드가 없어 확인하지 않음
+- 승격 제안(`proposal.json`)은 형식만 [v0.2 계약](docs/design/v0.2.md)에 있고 만드는 코드가 없음(#15)
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. `--log <파일>`을 주면 JSON Lines 로그를 덧붙이고 `DEMO_DROP_LOG`의 종류(`items_listed`, `item_viewed`, `item_not_found`, `order_created`, `order_rejected`) 하나를 쓰지 않음. 모르는 이름이면 가능한 이름을 출력하고 종료함

@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "service": "demo",
+  "target_version": "v2",
+  "verdict": "fail",
+  "expect": {
+    "schema_version": 1,
+    "service": "demo",
+    "target": "http://127.0.0.1:20001",
+    "target_version": "v2",
+    "suite_digest": "sha256:3736badf836b25e9a32c563d80b0fae336600d55497f57995da6c9551c112d05",
+    "expected_source": "human",
+    "hurl_version": "8.1.0",
+    "started_at": "2026-01-02T03:04:05Z",
+    "finished_at": "2026-01-02T03:04:06Z",
+    "verdict": "fail",
+    "files": [
+      {
+        "name": "health.hurl",
+        "verdict": "pass",
+        "requests": 1,
+        "declared_requests": 1,
+        "asserts": 4
+      },
+      {
+        "name": "items.hurl",
+        "verdict": "fail",
+        "requests": 1,
+        "declared_requests": 3,
+        "asserts": 4,
+        "failures": [
+          {
+            "request": 1,
+            "line": 4,
+            "message": "Assert failure\n  --\u003e ./items.hurl:4:0\n   |\n   | GET {{base_url}}/items\n   | ...\n 4 | jsonpath \"$.total\" == 3\n   |   actual:   none\n   |   expected: integer \u003c3\u003e\n   |"
+          }
+        ]
+      },
+      {
+        "name": "orders.hurl",
+        "verdict": "pass",
+        "requests": 2,
+        "declared_requests": 2,
+        "asserts": 8
+      },
+      {
+        "name": "time.hurl",
+        "verdict": "pass",
+        "requests": 1,
+        "declared_requests": 1,
+        "asserts": 3
+      }
+    ],
+    "version_checked": false
+  },
+  "compare": {
+    "schema_version": 1,
+    "service": "demo",
+    "target_version": "v2",
+    "requests_digest": "sha256:616125d7bab14fe013609ab956385127210eb9829dfc1e07ca8b50bc1632e1c0",
+    "repeat": 3,
+    "started_at": "2026-01-02T03:04:05Z",
+    "finished_at": "2026-01-02T03:04:06Z",
+    "verdict": "fail",
+    "requests": [
+      {
+        "name": "health",
+        "method": "GET",
+        "path": "/healthz",
+        "verdict": "pass",
+        "compared": 4,
+        "noise": [],
+        "differences": []
+      },
+      {
+        "name": "items",
+        "method": "GET",
+        "path": "/items",
+        "verdict": "fail",
+        "compared": 17,
+        "noise": [],
+        "differences": [
+          {
+            "field": "body:/total",
+            "part": "type",
+            "seen": 3,
+            "primary": "number",
+            "secondary": "number",
+            "candidate": "absent"
+          },
+          {
+            "field": "body:/total",
+            "part": "value",
+            "seen": 3,
+            "primary": "3",
+            "secondary": "3",
+            "candidate": "absent"
+          }
+        ]
+      },
+      {
+        "name": "item",
+        "method": "GET",
+        "path": "/items/1",
+        "verdict": "pass",
+        "compared": 6,
+        "noise": [],
+        "differences": []
+      },
+      {
+        "name": "item-missing",
+        "method": "GET",
+        "path": "/items/999",
+        "verdict": "pass",
+        "compared": 4,
+        "noise": [],
+        "differences": []
+      },
+      {
+        "name": "order",
+        "method": "POST",
+        "path": "/orders",
+        "verdict": "pass",
+        "compared": 7,
+        "noise": [],
+        "differences": []
+      },
+      {
+        "name": "order-invalid",
+        "method": "POST",
+        "path": "/orders",
+        "verdict": "pass",
+        "compared": 4,
+        "noise": [],
+        "differences": []
+      },
+      {
+        "name": "time",
+        "method": "GET",
+        "path": "/time",
+        "verdict": "pass",
+        "compared": 3,
+        "noise": [
+          "body:/now value"
+        ],
+        "differences": []
+      }
+    ]
+  },
+  "suspects": {
+    "schema_version": 1,
+    "service": "demo",
+    "target_version": "v2",
+    "repository": "example/demo",
+    "from": "v1",
+    "to": "v2",
+    "direct_commits": 1,
+    "pull_requests": [
+      {
+        "number": 12,
+        "title": "fix: 상품 목록 응답 정리",
+        "url": "https://github.com/example/demo/pull/12",
+        "author": "update-bot",
+        "merged_at": "2026-01-02T02:00:00Z",
+        "overlap": [
+          "items.hurl"
+        ]
+      },
+      {
+        "number": 11,
+        "title": "feat: 주문 거부 사유 추가",
+        "url": "https://github.com/example/demo/pull/11",
+        "author": "dev-a",
+        "merged_at": "2026-01-02T01:00:00Z",
+        "overlap": []
+      }
+    ],
+    "recipients": [
+      {
+        "login": "dev-b",
+        "role": "merger",
+        "pull_requests": [
+          12
+        ]
+      },
+      {
+        "login": "dev-a",
+        "role": "author",
+        "pull_requests": [
+          11
+        ]
+      }
+    ]
+  },
+  "notes": {
+    "file": "notes.md",
+    "sha256": "68c44485682c17921ef5b4116b7bba5eb32ae17a36ef3796807f7e980a77a21d",
+    "size": 361,
+    "check_url": "https://example.com/checks/1"
+  }
+}

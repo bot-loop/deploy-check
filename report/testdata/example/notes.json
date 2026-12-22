@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "service": "demo",
+  "target_version": "v2",
+  "repository": "example/demo",
+  "from": "v1",
+  "to": "v2",
+  "check": {
+    "verdict": "fail",
+    "url": "https://example.com/checks/1"
+  },
+  "sections": [
+    {
+      "id": "feature",
+      "title": "새 기능",
+      "pull_requests": [
+        {
+          "number": 11,
+          "title": "feat: 주문 거부 사유 추가",
+          "section": "feature",
+          "author": "dev-a",
+          "body": ""
+        }
+      ]
+    },
+    {
+      "id": "fix",
+      "title": "버그 수정",
+      "pull_requests": [
+        {
+          "number": 12,
+          "title": "fix: 상품 목록 응답 정리",
+          "section": "fix",
+          "author": "update-bot",
+          "body": ""
+        }
+      ]
+    }
+  ],
+  "direct_commits": 1,
+  "rules_digest": "sha256:c8c11b23df08c328b178651957b3a1e788f6c1fc7384d1175865105195332e36"
+}
