@@ -80,9 +80,12 @@ func reasonSuffix(r run.Reason) string {
 	return " (" + string(r) + ")"
 }
 
-// printQuoted는 대상 응답이 섞인 문구의 줄마다 "| "를 붙인다. CI가 줄 머리를 명령으로 읽지 않게 한다.
+// 러너는 CR도 줄 끝으로 읽고, "::"는 줄 머리에서만 "##["는 줄 어디에서나 명령으로 읽는다.
+var neutralize = strings.NewReplacer("\r\n", "\n", "\r", "\n", "##[", "## [")
+
+// printQuoted는 대상 응답이 섞인 문구를 CI가 명령으로 읽지 않게 줄마다 "| "를 붙여 쓴다.
 func printQuoted(w io.Writer, indent, text string) {
-	if text = strings.TrimRight(text, "\n"); text == "" {
+	if text = strings.TrimRight(neutralize.Replace(text), "\n"); text == "" {
 		return
 	}
 	for _, line := range strings.Split(text, "\n") {

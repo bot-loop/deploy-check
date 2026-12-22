@@ -38,7 +38,7 @@ exit ` + exit + "\n"
 
 const (
 	passReport = `[{"filename":"./smoke.hurl","success":true,"entries":[{"index":1,"asserts":[{"success":true,"line":2}]}]}]`
-	failReport = `[{"filename":"./smoke.hurl","success":false,"entries":[{"index":1,"asserts":[{"success":false,"line":2,"message":"first\n::error::second"}]}]}]`
+	failReport = `[{"filename":"./smoke.hurl","success":false,"entries":[{"index":1,"asserts":[{"success":false,"line":2,"message":"first\n::error::second\r::error::third\r\n##[error]fourth"}]}]}]`
 )
 
 type call struct {
@@ -78,7 +78,7 @@ func TestRunCommandExitCodes(t *testing.T) {
 		},
 		"fail": {
 			fakeHurl(t, failReport, "4", ""), exitFail, "fail",
-			[]string{"verdict: fail\n", "  request 1, line 2\n    | first\n    | ::error::second\n"},
+			[]string{"verdict: fail\n", "  request 1, line 2\n    | first\n    | ::error::second\n    | ::error::third\n    | ## [error]fourth\n"},
 		},
 		"undecidable": {
 			fakeHurl(t, passReport, "1", "echo broken >&2"), exitUndecidable, "undecidable",
