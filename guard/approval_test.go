@@ -59,7 +59,7 @@ func TestApproval(t *testing.T) {
 		}, rejected},
 		// 같은 초의 이벤트는 ID가 큰 쪽이 마지막이다.
 		"removed_same_second": {func(f *fakeAPI) {
-			f.events = append([]LabelEvent{{ID: 2, Actor: "owner", ActorType: "User", At: f.events[0].At}}, f.events...)
+			f.events = append(f.events, LabelEvent{ID: 2, Actor: "owner", ActorType: "User", At: f.events[0].At})
 		}, rejected},
 		"bot_actor":          {func(f *fakeAPI) { f.events[0].ActorType = "Bot" }, rejected},
 		"github_app":         {func(f *fakeAPI) { f.events[0].ViaApp = true }, rejected},

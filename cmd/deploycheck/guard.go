@@ -79,7 +79,7 @@ func guardCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	}
 	switch {
 	case errors.Is(approvalErr, guard.ErrNotApproved):
-		return fail(exitFail, fmt.Errorf("%w\n라벨 %q를 떼고 다시 달 것", approvalErr, guard.ApprovalLabel))
+		return fail(exitFail, fmt.Errorf("%w\n%q 라벨을 떼고 다시 달 것", approvalErr, guard.ApprovalLabel))
 	case approvalErr != nil:
 		return fail(exitUndecidable, approvalErr)
 	}
