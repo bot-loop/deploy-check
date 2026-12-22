@@ -1,0 +1,14 @@
+{
+  "From": "v1",
+  "To": "v2",
+  "DirectCommits": 1,
+  "PRs": [
+    {"Number": 9, "Title": "수량 검사 오류 수정", "Author": "dev-b", "MergedAt": "2026-01-02T05:00:00Z", "Labels": ["bug"]},
+    {"Number": 12, "Title": "상품 목록에 합계 추가", "Author": "dev-a", "MergedAt": "2026-01-02T04:00:00Z", "Labels": ["enhancement"]},
+    {"Number": 13, "Title": "feat!: 주문 응답의 id를 문자열로 변경", "Author": "dev-a", "MergedAt": "2026-01-02T06:00:00Z", "Labels": ["enhancement"]},
+    {"Number": 14, "Title": "perf(items): 목록 조회 색인 추가", "Author": "dev-c", "MergedAt": "2026-01-02T07:00:00Z"},
+    {"Number": 15, "Title": "실행 방법 정리", "Author": "dev-c", "MergedAt": "2026-01-02T08:00:00Z", "Labels": ["documentation"]},
+    {"Number": 16, "Title": "chore: 의존성 갱신", "Author": "dev-bot", "MergedAt": "2026-01-02T09:00:00Z"},
+    {"Number": 17, "Title": "로그 문구 조정", "Author": "dev-b", "MergedAt": "2026-01-02T10:00:00Z"}
+  ]
+}

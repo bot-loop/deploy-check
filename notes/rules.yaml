@@ -1,0 +1,26 @@
+schema_version: 1
+sections: # 출력 순서
+  - {id: breaking, title: 호환이 깨지는 변경}
+  - {id: feature, title: 새 기능}
+  - {id: fix, title: 버그 수정}
+  - {id: performance, title: 성능}
+  - {id: docs, title: 문서}
+  - {id: internal, title: 내부 변경}
+  - {id: other, title: 분류하지 못한 변경}
+breaking: breaking
+fallback: other
+labels: # 위에서부터 먼저 맞는 것
+  - {label: breaking-change, section: breaking}
+  - {label: enhancement, section: feature}
+  - {label: bug, section: fix}
+  - {label: documentation, section: docs}
+types: # Conventional Commits 접두
+  feat: feature
+  fix: fix
+  perf: performance
+  docs: docs
+  refactor: internal
+  test: internal
+  ci: internal
+  build: internal
+  chore: internal
