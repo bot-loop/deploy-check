@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "service": "demo",
+  "target_version": "v2",
+  "requests_digest": "sha256:616125d7bab14fe013609ab956385127210eb9829dfc1e07ca8b50bc1632e1c0",
+  "repeat": 3,
+  "started_at": "2026-01-02T03:04:05Z",
+  "finished_at": "2026-01-02T03:04:06Z",
+  "verdict": "fail",
+  "requests": [
+    {
+      "name": "health",
+      "method": "GET",
+      "path": "/healthz",
+      "verdict": "pass",
+      "compared": 4,
+      "noise": [],
+      "differences": []
+    },
+    {
+      "name": "items",
+      "method": "GET",
+      "path": "/items",
+      "verdict": "fail",
+      "compared": 17,
+      "noise": [],
+      "differences": [
+        {
+          "field": "body:/total",
+          "part": "type",
+          "seen": 3,
+          "primary": "number",
+          "secondary": "number",
+          "candidate": "absent"
+        },
+        {
+          "field": "body:/total",
+          "part": "value",
+          "seen": 3,
+          "primary": "3",
+          "secondary": "3",
+          "candidate": "absent"
+        }
+      ]
+    },
+    {
+      "name": "item",
+      "method": "GET",
+      "path": "/items/1",
+      "verdict": "pass",
+      "compared": 6,
+      "noise": [],
+      "differences": []
+    },
+    {
+      "name": "item-missing",
+      "method": "GET",
+      "path": "/items/999",
+      "verdict": "pass",
+      "compared": 4,
+      "noise": [],
+      "differences": []
+    },
+    {
+      "name": "order",
+      "method": "POST",
+      "path": "/orders",
+      "verdict": "pass",
+      "compared": 7,
+      "noise": [],
+      "differences": []
+    },
+    {
+      "name": "order-invalid",
+      "method": "POST",
+      "path": "/orders",
+      "verdict": "pass",
+      "compared": 4,
+      "noise": [],
+      "differences": []
+    },
+    {
+      "name": "time",
+      "method": "GET",
+      "path": "/time",
+      "verdict": "pass",
+      "compared": 3,
+      "noise": [
+        "body:/now value"
+      ],
+      "differences": []
+    }
+  ]
+}

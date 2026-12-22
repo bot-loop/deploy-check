@@ -59,7 +59,19 @@ const (
 	RangeLimit      Reason = "range_limit"
 	GitHubAPI       Reason = "github_api"
 	SummaryEmpty    Reason = "summary_empty"
+	CompareMissing  Reason = "compare_missing"
 )
+
+// Reasons는 이유 코드 전체다. docs/report-format.md의 표와 대조한다.
+func Reasons() []Reason {
+	return []Reason{
+		ToolMissing, ToolVersion, ToolExit, Cancelled, Timeout, ReportMissing, ReportInvalid, ReportMismatch,
+		RuntimeError, NoAssert, EntriesMissing, VersionMismatch, JobCreate, JobAPI, JobTimeout, JobPod, JobResult,
+		DBCreate, TargetStart, TargetExit, RequestError, BaselineNoisy, ResponseLimit, NoComparable,
+		LogEmpty, LogRotated, LogUnreadable, LogLimit, NoPreviousPass, RangeNotAhead, RangeLimit, GitHubAPI,
+		SummaryEmpty, CompareMissing,
+	}
+}
 
 const (
 	schemaVersion = 1
