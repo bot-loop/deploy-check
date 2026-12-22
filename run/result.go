@@ -58,6 +58,7 @@ const (
 	RangeNotAhead   Reason = "range_not_ahead"
 	RangeLimit      Reason = "range_limit"
 	GitHubAPI       Reason = "github_api"
+	SummaryEmpty    Reason = "summary_empty"
 )
 
 const (

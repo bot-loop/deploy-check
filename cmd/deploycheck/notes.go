@@ -145,11 +145,14 @@ func checkedResult(path string) (run.Result, error) {
 	if err := json.Unmarshal(data, &res); err != nil {
 		return res, fmt.Errorf("%s: %w", path, err)
 	}
-	if res.SchemaVersion != 1 || res.Service == "" || res.TargetVersion == "" ||
-		!slices.Contains([]run.Verdict{run.Pass, run.Fail, run.Undecidable}, res.Verdict) {
+	if res.SchemaVersion != 1 || res.Service == "" || res.TargetVersion == "" || !validVerdict(res.Verdict) {
 		return res, fmt.Errorf("%s: result.json이 아님", path)
 	}
 	return res, nil
+}
+
+func validVerdict(v run.Verdict) bool {
+	return slices.Contains([]run.Verdict{run.Pass, run.Fail, run.Undecidable}, v)
 }
 
 func appendNotesSpan(dir string, cmd runrecord.Command) error {

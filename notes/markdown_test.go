@@ -7,6 +7,7 @@ import (
 
 	"github.com/bot-loop/deploy-check/merged"
 	"github.com/bot-loop/deploy-check/run"
+	"github.com/bot-loop/deploy-check/summary"
 )
 
 func markdown(t *testing.T, verdict run.Verdict, rng merged.Range) string {
@@ -104,5 +105,39 @@ func TestMarkdownLimit(t *testing.T) {
 	if len(got) > 65536 || !strings.Contains(got, "## 분류하지 못한 변경\n\n- 표시하지 않은 PR 100건\n") ||
 		strings.Count(got, "표시하지 않은 PR") != 2 {
 		t.Errorf("len = %d, tail = %q", len(got), got[len(got)-300:])
+	}
+}
+
+func TestMarkdownSummary(t *testing.T) {
+	n := Build(defaults(t), merged.Range{From: "v1", To: "v2", PRs: []merged.PR{{Number: 9, Title: "a"}}},
+		result(run.Pass), "https://example.com/runs/1")
+	n.Repository = "example/demo"
+	n.Summary = &summary.Summary{Sentences: []string{"*검사*를 #9에서 고침.", strings.Repeat("가", 250) + " #9"}}
+	want := "- PR 1건, PR 없이 들어온 커밋 0건\n\n## 요약\n\n" +
+		"- \\*검사\\*를 [#9](https://github.com/example/demo/pull/9)에서 고침\\.\n" +
+		"- " + strings.Repeat("가", 250) + " [#9](https://github.com/example/demo/pull/9)\n" +
+		"\n모델이 쓴 문장이며 PR 번호의 존재만 확인함\n\n## "
+	if got := n.Markdown(); !strings.Contains(got, want) {
+		t.Errorf("Markdown:\n%q\nwant %q", got, want)
+	}
+	n.Summary = &summary.Summary{Sentences: []string{}}
+	if got := n.Markdown(); strings.Contains(got, "요약") || strings.Contains(got, "모델이 쓴") {
+		t.Errorf("빈 요약 절:\n%s", got)
+	}
+}
+
+func TestMarkdownLimitWithSummary(t *testing.T) {
+	n := Build(defaults(t), merged.Range{PRs: []merged.PR{{Number: 1, Title: "a"}}}, result(run.Pass), "https://example.com/1")
+	n.Repository = "example/demo"
+	n.Summary = &summary.Summary{}
+	for range 100 {
+		n.Summary.Sentences = append(n.Summary.Sentences, strings.Repeat("가", 297)+" #1")
+	}
+	got := n.Markdown()
+	shown := strings.Count(got, "- 가")
+	if len(got) > 65536 || len(got) < 65536-1100 || shown == 0 || shown == 100 ||
+		!strings.Contains(got, fmt.Sprintf("- 표시하지 않은 요약 문장 %d건\n", 100-shown)) ||
+		!strings.Contains(got, "- 표시하지 않은 PR 1건\n") {
+		t.Errorf("len = %d, shown = %d", len(got), shown)
 	}
 }

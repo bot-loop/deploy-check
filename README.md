@@ -29,7 +29,7 @@
 | 경로 | 내용 | 상태 |
 |---|---|---|
 | `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
-| `cmd/deploycheck/` | 실행·비교·노트 CLI | `run`, `job`, `handle`, `isolated`, `compare`, `suspects`, `notes`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI | `run`, `job`, `handle`, `isolated`, `compare`, `suspects`, `notes`, `summarize`, `db-sweep`, `lint`, `expect-guard`, `mutate`만 있음 |
 | `runrecord/` | 실행 한 번의 `record.Span` 생성과 JSON Lines 저장 | 있음 |
 | `run/` | Hurl 실행, 보고 판정, 대상 버전 확인 | 있음 |
 | `runid/` | 실행 id | 있음 |
@@ -48,6 +48,7 @@
 | `.github/CODEOWNERS` | `expect/`, `.github/`, `guard/`, `suite/`의 리뷰 담당 | 있음 |
 | `compare/` | 기존 둘·새 버전 3자 응답 비교와 로그 종류 비교 | 있음 |
 | `notes/` | 배포 노트 분류 규칙과 Markdown | 있음 |
+| `summary/` | 모델 요청과 요약 문장의 PR 번호 근거 검사(표준 라이브러리만 씀) | 있음 |
 | `expect/` | 서비스별 기대값 Hurl 파일(사람만 수정) | 계획 |
 | `demo/` | 로컬 확인용 데모 서비스, 돌연변이 스위치, Postgres 주문 저장소(`demo/pgstore`) | 있음 |
 | `cmd/demo/` | 데모 서비스 실행 파일 | 있음 |
@@ -445,6 +446,37 @@ GITHUB_TOKEN=<읽기 토큰> deploycheck notes --repo <소유자/저장소> --fr
 - `notes.md`는 65,536바이트까지. 넘으면 뒤 절의 항목부터 줄이고 「표시하지 않은 PR N건」을 적음
 - 확인이 실패나 판정 불가여도 노트를 쓰고 종료 코드 0. `range_not_ahead`, `range_limit`, `github_api`는 노트 없이 span만 남기고 3, 인자·입력 오류 2, 저장 실패 4
 
+## 요약 문장
+
+```sh
+deploycheck summarize --notes out/notes.json --request-out out/summary-request.json
+deploycheck summarize --notes out/notes.json --response <응답 JSON> \
+  --bot-version <버전> --trigger <human|schedule|interject|bot> --data-scope internal [--out out]
+```
+
+- `summarize`는 모델을 부르지 않음. 첫 번째 형식이 모델에 줄 요청을 쓰고, 두 번째 형식이 모델이 돌려준 응답을 검사함. 실제 호출은 런타임 워커가 `summary.Model`을 구현해 맡음
+- 모델을 부르는 프로세스가 받는 파일은 `summary-request.json` 하나. PR 번호, 절, 제목, 본문과 고정 문구만 있음. 본문은 PR마다 2,000자까지, 요청이 256KiB를 넘으면 뒤 PR의 본문부터 비움
+- 응답 형식: `{"provider","model","input_tokens","output_tokens","sentences":[...]}`. 예시는 [summary/testdata/response/](summary/testdata/response/)에 있고 사람이 쓴 것임
+- 검사를 통과한 문장을 `notes.json`의 `summary`에 넣고 `notes.md`의 「요약」 절을 다시 씀. 지운 문장은 순서와 이유만 남김
+- PR 링크의 기준 주소는 `notes.json`에 저장하지 않음. `notes`를 `GITHUB_SERVER_URL`로 실행했으면 `summarize`에도 같은 값을 줌
+
+위에서부터 먼저 맞는 이유로 문장을 지움
+
+| 이유 | 조건 |
+|---|---|
+| `empty` | 공백뿐임 |
+| `too_long` | 300자를 넘음 |
+| `unsafe` | 제어 문자, 줄바꿈, `http://`, `https://`, `@`, `<`, `>`, `[`, `]`, 백틱이 있음 |
+| `multiple_sentences` | `.`, `!`, `?` 뒤에 공백과 다른 글자가 이어짐 |
+| `no_reference` | `#번호`가 없음 |
+| `unknown_reference` | `#번호` 가운데 하나라도 노트의 PR 목록에 없음 |
+
+- 검사는 번호가 노트의 PR인지만 확인함. 문장의 내용이 PR과 맞는지는 사람이 읽고 확인해야 함
+- `#번호`가 아닌 표기(`GH-12` 등)는 근거로 세지 않고 검사하지도 않음. GitHub 화면에서는 링크가 될 수 있음
+- `notes.md`가 65,536바이트를 넘으면 PR 항목을 다 줄인 뒤 요약 문장을 뒤에서부터 줄이고 줄인 수를 적음
+- 남은 문장이 없으면 요약 절을 빼고 `summary_empty`, 종료 코드 3. 규칙으로 만든 노트는 그대로 씀
+- 응답이 JSON이 아니거나 `sentences`가 없거나 100개를 넘으면 노트를 바꾸지 않고 `summary_empty` span을 남긴 뒤 3. 인자 오류, `notes.json` 오류, 응답 파일을 못 읽는 오류는 2, 저장 실패 4
+
 ## 확인한 것과 못 한 것
 
 - 데모 서비스: `httptest`로 응답 7종과 돌연변이 21개를 확인함. 실행 파일은 `127.0.0.1` 임의 포트에서 띄워 응답과 SIGINT·SIGTERM 종료를 확인함
@@ -470,6 +502,8 @@ GITHUB_TOKEN=<읽기 토큰> deploycheck notes --repo <소유자/저장소> --fr
 - `handle`의 관련 PR 계산: 처리기와 저장은 단위 테스트로 확인함. 실패한 Job에서 `suspects.json`까지 이어지는 명령 전체는 실행하지 않음
 - `deploycheck notes`: 분류, Markdown 이스케이프, 길이 제한, 저장 실패는 단위 테스트와 `httptest` 가짜 API로 확인함. 실제 GitHub에서는 이 저장소의 PR 7개 범위와 뒤집은 범위(`range_not_ahead`)를 실행함
 - `deploycheck notes`: GitHub의 `gfm` 렌더러에서 이스케이프한 멘션, URL, HTML은 글자로 남음. 제목의 `#12`, `GH-12`는 백슬래시를 붙여도 이슈 링크가 됨. 메신저 화면에서 보이는 모양과 폭 없는 공백이 모든 화면에서 멘션을 막는지는 확인하지 않음
+- `deploycheck summarize`: 문장 검사, 요청 크기 제한, 저장 실패는 녹화 응답과 가짜 모델 단위 테스트로 확인함. 실행 파일은 이 저장소의 PR 3개 범위에서 `notes`, 요청 파일, 손으로 쓴 응답 검사를 이어 실행함. 실제 모델은 부르지 않았고 형식을 지키는 비율, 지워지는 문장의 비율, 문장 내용의 정확성은 확인하지 않음. 런타임 워커가 모델 키 외의 토큰을 갖지 않는지는 `bot-runtime`에서 확인해야 함
+- `deploycheck summarize`: PR 제목만으로 256KiB를 넘는 범위는 요청을 만들지 못하고 종료 코드 2. 실제 범위에서는 겪지 않음
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 
 데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. `--log <파일>`을 주면 JSON Lines 로그를 덧붙이고 `DEMO_DROP_LOG`의 종류(`items_listed`, `item_viewed`, `item_not_found`, `order_created`, `order_rejected`) 하나를 쓰지 않음. 모르는 이름이면 가능한 이름을 출력하고 종료함
