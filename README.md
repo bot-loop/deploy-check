@@ -34,7 +34,8 @@
 | `compare/` | 기존 둘·새 버전 3자 응답 비교 | 계획 |
 | `notes/` | 배포 노트 생성 | 계획 |
 | `expect/` | 서비스별 기대값 Hurl 파일(사람만 수정) | 계획 |
-| `demo/` | 로컬 확인용 데모 서비스와 돌연변이 스위치 | 계획 |
+| `demo/` | 로컬 확인용 데모 서비스와 돌연변이 스위치 | 있음 |
+| `cmd/demo/` | 데모 서비스 실행 파일 | 있음 |
 | `deploy/` | kind·Kubernetes Job 매니페스트 | 계획 |
 | `docs/` | 설계 메모, 측정 결과 | [v0.1 계약](docs/design/v0.1.md)만 있음 |
 
@@ -69,4 +70,12 @@ go test -race ./...
 
 ## 확인한 것과 못 한 것
 
-- 아직 없음. 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
+- 데모 서비스: `httptest`로 응답 7종과 돌연변이 21개를 확인함. 실행 파일은 `127.0.0.1` 임의 포트에서 띄워 응답과 SIGINT·SIGTERM 종료를 확인함
+- 데모 서비스의 없는 경로(404)와 메서드(405)는 `http.ServeMux` 기본 응답이라 `Content-Type`이 `text/plain`. `X-Demo-Version` 헤더는 있음
+- 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
+
+데모 서비스 실행. 돌연변이는 `DEMO_MUTATION`에 `<kind>-<case>` 이름 하나를 넣음. 모르는 이름이면 가능한 이름을 출력하고 종료함
+
+```sh
+DEMO_MUTATION=status-items go run ./cmd/demo --addr 127.0.0.1:18080 --version v1
+```
