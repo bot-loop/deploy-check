@@ -7,6 +7,7 @@ import (
 
 	"github.com/bot-loop/deploy-check/merged"
 	"github.com/bot-loop/deploy-check/run"
+	"github.com/bot-loop/deploy-check/summary"
 )
 
 const (
@@ -29,6 +30,8 @@ type Notes struct {
 	Sections      []Section `json:"sections"` // PR이 있는 절만
 	DirectCommits int       `json:"direct_commits"`
 	RulesDigest   string    `json:"rules_digest"`
+	// Summary는 summarize 명령이 채운다. 근거를 검사한 모델 문장이다.
+	Summary *summary.Summary `json:"summary,omitempty"`
 	// ServerURL은 PR 링크의 기준 주소다. 비면 DefaultServerURL이다.
 	ServerURL string `json:"-"`
 }

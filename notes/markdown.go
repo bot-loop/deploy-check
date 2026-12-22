@@ -3,10 +3,12 @@ package notes
 import (
 	"cmp"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/bot-loop/deploy-check/run"
+	"github.com/bot-loop/deploy-check/summary"
 )
 
 const (
@@ -22,20 +24,30 @@ var verdictLabels = map[run.Verdict]string{run.Pass: "통과", run.Fail: "실패
 var urlEscaper = strings.NewReplacer("(", "%28", ")", "%29", "<", "%3C", ">", "%3E")
 
 // Markdown은 notes.md의 내용이다. 65,536바이트를 넘으면 뒤 절의 항목부터 줄이고 줄인 수를 적는다.
+// 요약 절은 맨 앞 절이라 PR 항목을 다 줄인 뒤에 줄인다.
 func (n Notes) Markdown() string {
+	var sentences []string
+	if n.Summary != nil {
+		sentences = n.Summary.Sentences
+	}
 	hidden := make([]int, len(n.Sections))
-	out := n.render(hidden)
+	hiddenSentences := 0
+	out := n.render(sentences, hidden)
 	for i := len(n.Sections) - 1; i >= 0; i-- {
 		for len(out) > maxMarkdown && hidden[i] < len(n.Sections[i].PullRequests) {
 			hidden[i]++
-			out = n.render(hidden)
+			out = n.render(sentences, hidden)
 		}
+	}
+	for len(out) > maxMarkdown && hiddenSentences < len(sentences) {
+		hiddenSentences++
+		out = n.render(sentences[:len(sentences)-hiddenSentences], hidden)
 	}
 	return out
 }
 
-// render는 절마다 뒤에서 hidden개를 빼고 쓴다.
-func (n Notes) render(hidden []int) string {
+// render는 요약 문장 가운데 shown만 쓰고 절마다 뒤에서 hidden개를 빼고 쓴다.
+func (n Notes) render(shown []string, hidden []int) string {
 	total := 0
 	for _, s := range n.Sections {
 		total += len(s.PullRequests)
@@ -50,11 +62,23 @@ func (n Notes) render(hidden []int) string {
 		b.WriteString("\n변경된 PR 없음\n")
 	}
 	server := strings.TrimSuffix(cmp.Or(n.ServerURL, DefaultServerURL), "/")
+	link := func(number string) string {
+		return urlEscaper.Replace(fmt.Sprintf("%s/%s/pull/%s", server, n.Repository, number))
+	}
+	if n.Summary != nil && len(n.Summary.Sentences) > 0 {
+		b.WriteString("\n## 요약\n\n")
+		for _, s := range shown {
+			fmt.Fprintf(&b, "- %s\n", sentence(s, link))
+		}
+		if omitted := len(n.Summary.Sentences) - len(shown); omitted > 0 {
+			fmt.Fprintf(&b, "- 표시하지 않은 요약 문장 %d건\n", omitted)
+		}
+		b.WriteString("\n모델이 쓴 문장이며 PR 번호의 존재만 확인함\n")
+	}
 	for i, s := range n.Sections {
 		fmt.Fprintf(&b, "\n## %s\n\n", s.Title)
 		for _, p := range s.PullRequests[:len(s.PullRequests)-hidden[i]] {
-			link := fmt.Sprintf("%s/%s/pull/%d", server, n.Repository, p.Number)
-			fmt.Fprintf(&b, "- %s ([#%d](%s))\n", escape(p.Title), p.Number, urlEscaper.Replace(link))
+			fmt.Fprintf(&b, "- %s ([#%d](%s))\n", escape(p.Title), p.Number, link(strconv.Itoa(p.Number)))
 		}
 		if hidden[i] > 0 {
 			fmt.Fprintf(&b, "- 표시하지 않은 PR %d건\n", hidden[i])
@@ -63,8 +87,24 @@ func (n Notes) render(hidden []int) string {
 	return b.String()
 }
 
-// escape는 바깥에서 온 글을 Markdown 한 줄의 글자로만 읽히게 한다.
-func escape(s string) string {
+// sentence는 요약 문장의 #번호를 PR 링크로 바꾸고 나머지는 글자로만 읽히게 한다.
+func sentence(s string, link func(number string) string) string {
+	var b strings.Builder
+	last := 0
+	for _, at := range summary.Reference.FindAllStringIndex(s, -1) {
+		number := s[at[0]+1 : at[1]]
+		fmt.Fprintf(&b, "%s[#%s](%s)", literal(s[last:at[0]]), number, link(number))
+		last = at[1]
+	}
+	b.WriteString(literal(s[last:]))
+	return b.String()
+}
+
+// escape는 PR 제목처럼 길이를 모르는 바깥 글을 200자까지의 literal로 만든다.
+func escape(s string) string { return literal(truncate(s, maxTitle)) }
+
+// literal은 바깥에서 온 글을 Markdown 한 줄의 글자로만 읽히게 한다.
+func literal(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
 			return ' '
@@ -72,7 +112,7 @@ func escape(s string) string {
 		return r
 	}, s)
 	var b strings.Builder
-	for _, r := range truncate(s, maxTitle) {
+	for _, r := range s {
 		// ASCII 문장 부호는 백슬래시를 붙이면 글자 그대로다.
 		if r < unicode.MaxASCII && (unicode.IsPunct(r) || unicode.IsSymbol(r)) {
 			b.WriteByte('\\')
