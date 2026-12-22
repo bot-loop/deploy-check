@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	deployreport "github.com/bot-loop/deploy-check/report"
@@ -110,6 +111,37 @@ func TestReportArgumentErrorsRemoveReport(t *testing.T) {
 			}
 			assertRemoved(t, out, "report.json")
 		})
+	}
+}
+
+// 지울 것과 읽을 것이 정상이어도 뒤에 모르는 플래그가 있으면 통과 보고를 쓰지 않는다.
+func TestReportUnknownFlagAfterOutWritesNoReport(t *testing.T) {
+	out := t.TempDir()
+	if got := invoke(runArgs(fakeHurl(t, passReport, "0", ""), out)...); got.code != exitPass {
+		t.Fatalf("%+v", got)
+	}
+	// 플래그가 맞으면 같은 디렉터리에서 통과 보고가 남는다.
+	if code, stdout, stderr := runDispatch([]string{"report", "--out", out}); code != exitPass {
+		t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	if code, stdout, stderr := runDispatch([]string{"report", "--out", out, "--requir-compare"}); code != exitUsage {
+		t.Errorf("code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(out, "report.json")); !os.IsNotExist(err) {
+		t.Errorf("report.json: stat = %v", err)
+	}
+}
+
+// 필수 플래그를 모두 채워도 뒤에 모르는 플래그가 있으면 task를 읽는 단계로 가지 않는다.
+func TestHandleUnknownFlagAfterRequiredStops(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.json")
+	code, _, stderr := runDispatch([]string{
+		"handle", "--task", missing, "--event", missing, "--rules", "../../targets/testdata/rules.yaml",
+		"--image", "x", "--out", t.TempDir(), "--nope",
+	})
+	// 다음 단계의 오류는 "deploycheck: "로 시작한다. 플래그 오류만 있어야 한다.
+	if code != exitUsage || !strings.Contains(stderr, "-nope") || strings.Contains(stderr, "deploycheck: ") {
+		t.Errorf("code = %d, stderr = %q", code, stderr)
 	}
 }
 
