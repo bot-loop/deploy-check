@@ -1,0 +1,66 @@
+# deploy-check
+
+새 버전이 배포된 뒤 "어제 되던 서버 기능이 새 버전에서도 되는지"를 확인하는 저장소다. 사람이 정한 기대값을 Hurl로 실행하고, 지난 버전과 응답을 비교하고, 규칙으로 배포 노트를 만든다.
+
+`bot-record` 2단계(배포 확인과 배포 노트)를 구현한다. 설계 원본은 `bot-loop/bot-record`의 `areas/02-deploy-check/README.md`.
+
+## 하는 일
+
+- 기대값 디렉터리(`expect/`)의 Hurl 파일을 대상 주소에 실행하고 JSON 보고를 규칙으로 판정한다(통과 / 실패 / 판정 불가)
+- 기대값 경로는 사람만 바꾼다. CI가 기대값 변경 PR에 사람 승인 라벨이 있는지 확인한다
+- 같은 요청을 기존 버전 둘과 새 버전에 보내, 기존 버전끼리도 다른 필드는 소음으로 빼고 새 버전에서만 달라진 응답을 보고한다
+- 테스트마다 논리 DB를 따로 만들어 공유 DB 때문에 생기는 거짓 실패를 없앤다
+- 설정 저장소 웹훅을 받아 일회용 Kubernetes Job으로 확인을 실행한다(로컬은 kind)
+- 두 버전 사이 머지된 PR로 규칙 기반 배포 노트를 만들고, 요약 문장은 PR 번호 근거가 있을 때만 싣는다
+- 통과하면 promote 제안을 낸다. 승인은 `bot-approval`, 실행은 `bot-guard`
+
+## 하지 않는 일
+
+- 기대값 작성·수정. 에이전트는 기대값 초안을 PR로 낼 수 있지만 머지 조건은 사람 승인이다
+- 배포, promote, 롤백 실행. 봇은 `{action, target, reason}` 제안만 낸다
+- 운영 트래픽 녹화·재생. 개인정보 가림이 먼저라 범위 밖에 둔다
+
+## 폴더
+
+| 경로 | 내용 | 상태 |
+|---|---|---|
+| `.github/workflows/ci.yml` | 이 저장소 CI | 있음 |
+| `cmd/deploycheck/` | 실행·비교·노트 CLI와 웹훅 수신기 | 계획 |
+| `run/` | Hurl 실행과 보고 판정 | 계획 |
+| `compare/` | 기존 둘·새 버전 3자 응답 비교 | 계획 |
+| `notes/` | 배포 노트 생성 | 계획 |
+| `expect/` | 서비스별 기대값 Hurl 파일(사람만 수정) | 계획 |
+| `demo/` | 로컬 확인용 데모 서비스와 돌연변이 스위치 | 계획 |
+| `deploy/` | kind·Kubernetes Job 매니페스트 | 계획 |
+| `docs/` | 설계 메모, 측정 결과 | 계획 |
+
+## 권한 경계
+
+원칙: 모델(LLM)을 부르는 프로세스는 변경 권한 토큰을 갖지 않는다. 배포·promote 같은 변경은 bot-approval 승인 → bot-guard 실행으로만 간다.
+
+| 프로세스 | 모델 | 갖는 토큰 | 들어오는 신뢰할 수 없는 입력 |
+|---|---|---|---|
+| 웹훅 수신기 `deploycheck serve` | 없음 | 웹훅 서명 비밀값 | 웹훅 본문(서명 검증 뒤에도 값은 허용 목록으로 다시 봄) |
+| 실행기 `deploycheck run/job` | 없음 | 테스트 네임스페이스 한정 ServiceAccount(Job 생성·조회·삭제), GitHub 읽기 전용 토큰 | 대상 서비스 응답 |
+| 배포 노트 요약 | 있음 | 모델 API 키만 | PR 제목·본문(규칙 코드가 모아 넘김) |
+| promote | 없음 | 없음. `record.ProposedAction` → bot-approval 승인·서명 → bot-guard 실행기 | - |
+
+- 실행기 ServiceAccount는 서비스 네임스페이스나 설정 저장소에 쓰지 못한다
+- 요약 모델은 GitHub·클러스터에 직접 접근하지 않는다
+
+## 다른 저장소와 연결
+
+- `bot-record`: 실행마다 `record.Span`(`bot.expected_source` 포함)을 남기고 봇 ID를 `reconcile` 기대 목록에 등록한다
+- `bot-approval`: promote 제안을 `record.ProposedAction`으로 넘긴다. 승인자 재확인, 커밋 SHA 고정, 만료는 게이트가, 1회 실행은 bot-guard가 맡는다
+- `bot-guard`: 승인된 promote를 실행하는 쪽. deploy-check는 promote 토큰을 갖지 않는다
+
+## 검증
+
+```sh
+gofmt -l .
+go vet ./...
+golangci-lint run ./...
+go test -race ./...
+```
+
+## 확인한 것과 못 한 것
