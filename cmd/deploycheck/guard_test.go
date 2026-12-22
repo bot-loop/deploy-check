@@ -14,9 +14,15 @@ import (
 	"testing"
 )
 
-// guardRepo는 base 커밋 위에 head 커밋을 둔 저장소로 옮겨 가고 head SHA를 돌려준다.
-// HEAD는 CI처럼 base를 가리킨다.
+// guardRepo는 base에 없던 changed를 head에서 더한 저장소를 만든다.
 func guardRepo(t *testing.T, changed string) string {
+	t.Helper()
+	return guardRepoChange(t, changed, "", "GET {{base_url}}/a\nHTTP *\n")
+}
+
+// guardRepoChange는 base 커밋 위에 head 커밋을 둔 저장소로 옮겨 가고 head SHA를 돌려준다.
+// before가 비면 base에 파일이 없다. HEAD는 CI처럼 base를 가리킨다.
+func guardRepoChange(t *testing.T, changed, before, after string) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -32,15 +38,22 @@ func guardRepo(t *testing.T, changed string) string {
 		}
 		return strings.TrimSpace(string(out))
 	}
+	write := func(content string) {
+		if err := os.MkdirAll(filepath.Dir(changed), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(changed, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	git("init", "-q", "-b", "main")
+	if before != "" {
+		write(before)
+		git("add", "-A")
+	}
 	git("commit", "-q", "--allow-empty", "-m", "base")
 	git("switch", "-q", "-c", "pr")
-	if err := os.MkdirAll(filepath.Dir(changed), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(changed, []byte("GET {{base_url}}/a\nHTTP *\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	write(after)
 	git("add", "-A")
 	git("commit", "-q", "-m", "head")
 	head := git("rev-parse", "HEAD")
@@ -114,6 +127,24 @@ func TestGuardCommandApproval(t *testing.T) {
 				t.Fatalf("summary = %q, err = %v", data, err)
 			}
 		})
+	}
+}
+
+func TestGuardCommandNeutralizesWeakening(t *testing.T) {
+	const kept = "GET {{base_url}}/a\nHTTP 200\n[Asserts]\njsonpath \"$.a\" == 1\n"
+	head := guardRepoChange(t, "expect/demo/a.hurl", kept+"jsonpath \"$.b\" == \"##[error]x\"\n", kept)
+	guardAPI(t, head, approvedLabels, http.StatusOK)
+	got := invokeGuard(head)
+	if got.code != exitPass || !strings.Contains(got.stdout, `weakened: assert_removed "expect/demo/a.hurl":5 `) ||
+		!strings.Contains(got.stdout, "## [error]x") || strings.Contains(got.stdout, "##[") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestGuardCommandNeutralizesError(t *testing.T) {
+	got := invokeGuard(strings.Repeat("2", 40), "##[error]x")
+	if got.code != exitUsage || !strings.Contains(got.stderr, "## [error]x") || strings.Contains(got.stderr, "##[") {
+		t.Fatalf("%+v", got)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/bot-loop/deploy-check/run"
 	"github.com/bot-loop/deploy-check/runid"
 	"github.com/bot-loop/deploy-check/runrecord"
+	"github.com/bot-loop/deploy-check/suite"
 )
 
 func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -41,7 +42,7 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", neutralize.Replace(err.Error()))
 		return code
 	}
 	if fs.NArg() > 0 {
@@ -139,12 +140,13 @@ func save(dir string, rec runrecord.Run) error {
 	return pending.Commit()
 }
 
+// printResult는 Pod 로그에서 읽은 결과도 쓴다. 그 파일 이름은 이 프로세스의 lint를 거치지 않았다.
 func printResult(w io.Writer, res run.Result) {
 	_, _ = fmt.Fprintf(w, "verdict: %s%s\n", res.Verdict, reasonSuffix(res.Reason))
 	printQuoted(w, "  ", res.Detail)
 	for _, f := range res.Files {
 		_, _ = fmt.Fprintf(w, "%s: %s%s (requests %d, asserts %d)\n",
-			f.Name, f.Verdict, reasonSuffix(f.Reason), f.Requests, f.Asserts)
+			neutralize.Replace(suite.QuotePath(f.Name)), f.Verdict, reasonSuffix(f.Reason), f.Requests, f.Asserts)
 		for _, failure := range f.Failures {
 			_, _ = fmt.Fprintf(w, "  request %d, line %d\n", failure.Request, failure.Line)
 			printQuoted(w, "    ", failure.Message)

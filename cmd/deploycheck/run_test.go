@@ -248,6 +248,51 @@ func TestRunCommandRejectsLintViolation(t *testing.T) {
 	}
 }
 
+func TestRunCommandNeutralizesFileName(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "svc")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"meta.yaml":       "service: svc\nowner: platform-team\nexpected_source: human\n",
+		"##[error]a.hurl": "GET {{base_url}}/a\nHTTP 404\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := invoke(append(runArgs(fakeHurl(t, passReport, "0", ""), t.TempDir()), "--suite", dir)...)
+	if got.code != exitUsage || !strings.Contains(got.stderr, "## [error]a.hurl") ||
+		strings.Contains(got.stdout+got.stderr, "##[") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestRunCommandNeutralizesError(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "##[error]x")
+	got := invoke(append(runArgs(fakeHurl(t, passReport, "0", ""), t.TempDir()), "--suite", missing)...)
+	if got.code != exitUsage || !strings.Contains(got.stderr, "## [error]x") || strings.Contains(got.stderr, "##[") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestPrintResultNeutralizesFileName(t *testing.T) {
+	for name, want := range map[string]string{
+		"smoke.hurl":           "smoke.hurl",
+		"##[error]a.hurl":      `"## [error]a.hurl"`,
+		"::error::a.hurl":      `"::error::a.hurl"`,
+		"a\n::error::b.hurl":   `"a\n::error::b.hurl"`,
+		"a\r::error::b.hurl":   `"a\r::error::b.hurl"`,
+		"a\r\n##[error]b.hurl": `"a\r\n## [error]b.hurl"`,
+	} {
+		var out bytes.Buffer
+		printResult(&out, run.Result{Verdict: run.Pass, Files: []run.FileResult{{Name: name, Verdict: run.Pass}}})
+		if got := out.String(); got != "verdict: pass\n"+want+": pass (requests 0, asserts 0)\n" {
+			t.Errorf("%q: stdout = %q", name, got)
+		}
+	}
+}
+
 // versionServer는 요청마다 next가 준 버전을 헤더에 싣는다.
 func versionServer(t *testing.T, next func(n int) string) string {
 	t.Helper()
