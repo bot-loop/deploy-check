@@ -50,6 +50,10 @@ const (
 	BaselineNoisy   Reason = "baseline_unstable"
 	ResponseLimit   Reason = "response_limit"
 	NoComparable    Reason = "no_comparable"
+	LogEmpty        Reason = "log_empty"
+	LogRotated      Reason = "log_rotated"
+	LogUnreadable   Reason = "log_unreadable"
+	LogLimit        Reason = "log_limit"
 )
 
 const (

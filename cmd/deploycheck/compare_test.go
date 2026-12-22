@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -208,5 +210,112 @@ func TestCompareCommandSaveFailure(t *testing.T) {
 	}
 	if code != exitRecord || len(entries) != 1 {
 		t.Fatalf("code = %d, entries = %v", code, entries)
+	}
+}
+
+// logServer는 요청마다 path에 text를 덧붙인다.
+func logServer(t *testing.T, sent *atomic.Int64, path, text string) string {
+	t.Helper()
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sent.Add(1)
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, werr := f.WriteString(text)
+		if err := errors.Join(werr, f.Close()); err != nil {
+			t.Error(err)
+		}
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(s.Close)
+	return s.URL
+}
+
+func logArgs(t *testing.T, sent *atomic.Int64, out, candidate string) (args, paths []string) {
+	t.Helper()
+	dir := t.TempDir()
+	paths = []string{filepath.Join(dir, "p.log"), filepath.Join(dir, "s.log"), filepath.Join(dir, "c.log")}
+	base := `{"kind":"kept-kind"}` + "\n" + `{"kind":"::error::gone"}` + "\n"
+	args = compareArgs(logServer(t, sent, paths[0], base), logServer(t, sent, paths[1], base),
+		logServer(t, sent, paths[2], candidate), requestsFile(t, "GET"), out)
+	return append(args, "--primary-log", paths[0], "--secondary-log", paths[1], "--candidate-log", paths[2],
+		"--log-field", "kind", "--log-settle", "0s"), paths
+}
+
+func TestCompareCommandLogs(t *testing.T) {
+	var sent atomic.Int64
+	out := t.TempDir()
+	args, _ := logArgs(t, &sent, out, `{"kind":"kept-kind"}`+"\n"+`{"kind":"new-kind"}`+"\n")
+	code, stdout, stderr := runDispatch(args)
+	for _, want := range []string{
+		"verdict: fail\n", "logs: fail (missing 1, added 1, noise 0, unparsed 0/0/0)",
+		"| missing: ::error::gone", "| added: new-kind",
+	} {
+		if code != exitFail || !strings.Contains(stdout, want) {
+			t.Fatalf("code = %d, stdout = %q, stderr = %q, want %q", code, stdout, stderr, want)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(out, "compare.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report compare.Report
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Logs == nil || !slices.Equal(report.Logs.Missing, []string{"::error::gone"}) {
+		t.Fatalf("report = %s", data)
+	}
+	spans, err := os.ReadFile(filepath.Join(out, "spans.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(spans), `"bot.deploy_check.log_missing_count":1`) {
+		t.Errorf("log_missing_count 없음: %s", spans)
+	}
+	for _, leak := range []string{"gone", "new-kind", "kept-kind", "p.log"} {
+		if strings.Contains(string(spans), leak) {
+			t.Errorf("span에 %q가 있음: %s", leak, spans)
+		}
+	}
+}
+
+func TestCompareCommandLogsUnreadable(t *testing.T) {
+	var sent atomic.Int64
+	out := t.TempDir()
+	args, paths := logArgs(t, &sent, out, "")
+	if err := os.Remove(paths[2]); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := runDispatch(args)
+	if code != exitUndecidable || sent.Load() != 0 || !strings.HasPrefix(stdout, "verdict: undecidable (log_unreadable)") {
+		t.Fatalf("code = %d, sent = %d, stdout = %q, stderr = %q", code, sent.Load(), stdout, stderr)
+	}
+}
+
+func TestCompareCommandLogUsage(t *testing.T) {
+	var sent atomic.Int64
+	args, paths := logArgs(t, &sent, t.TempDir(), "")
+	for name, extra := range map[string][]string{
+		"partial":   {"--secondary-log", ""},
+		"only_one":  {"--primary-log", "", "--secondary-log", ""},
+		"same_file": {"--candidate-log", paths[0]},
+		"settle":    {"--log-settle", "61s"},
+		"field":     {"--log-field", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, stdout, stderr := runDispatch(append(slices.Clone(args), extra...))
+			if code != exitUsage || stdout != "" {
+				t.Fatalf("code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+			}
+		})
+	}
+	if sent.Load() != 0 {
+		t.Fatalf("보낸 요청 = %d", sent.Load())
 	}
 }
