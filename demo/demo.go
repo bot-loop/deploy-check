@@ -32,11 +32,14 @@ type Config struct {
 	Version  string     // X-Demo-Version 헤더의 값
 	Mutation Mutation   // 응답 하나에 넣는 돌연변이
 	Orders   OrderStore // nil이면 주문을 저장하지 않고 GET /orders가 없음
+	Log      io.Writer  // nil이면 로그를 쓰지 않음
+	DropLog  LogKind    // 이 종류의 로그만 쓰지 않는 돌연변이
 }
 
 type service struct {
 	mutation Mutation
 	orders   OrderStore
+	log      *logger
 }
 
 // New는 주문을 저장하지 않는 데모 서비스 핸들러를 만든다.
@@ -46,7 +49,10 @@ func New(version string, m Mutation) http.Handler {
 
 // NewHandler는 c로 데모 서비스 핸들러를 만든다.
 func NewHandler(c Config) http.Handler {
-	s := service{mutation: c.Mutation, orders: c.Orders}
+	s := service{
+		mutation: c.Mutation, orders: c.Orders,
+		log: &logger{w: c.Log, version: c.Version, drop: c.DropLog},
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /items", s.items)
@@ -82,6 +88,7 @@ func (s service) health(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s service) items(w http.ResponseWriter, r *http.Request) {
+	s.log.write(logItemsListed)
 	s.respond(w, r, caseItems, http.StatusOK, map[string]any{"items": products, "total": len(products)})
 }
 
@@ -89,10 +96,12 @@ func (s service) item(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	i := slices.IndexFunc(products, func(p product) bool { return strconv.Itoa(p.ID) == id })
 	if i < 0 {
+		s.log.write(logItemNotFound)
 		s.respond(w, r, caseItemMissing, http.StatusNotFound, errorBody("not_found"))
 		return
 	}
 	p := products[i]
+	s.log.write(logItemViewed)
 	s.respond(w, r, caseItem, http.StatusOK, map[string]any{"id": p.ID, "name": p.Name, "price": p.Price})
 }
 
@@ -111,20 +120,20 @@ func (s service) order(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil {
-		s.respond(w, r, "", http.StatusBadRequest, errorBody("invalid_json"))
+		s.rejectOrder(w, r, "", http.StatusBadRequest, "invalid_json")
 		return
 	}
 	if req.ItemID == nil {
-		s.respond(w, r, caseOrderInvalid, http.StatusUnprocessableEntity, errorBody("item_id_required"))
+		s.rejectOrder(w, r, caseOrderInvalid, http.StatusUnprocessableEntity, "item_id_required")
 		return
 	}
 	i := slices.IndexFunc(products, func(p product) bool { return p.ID == *req.ItemID })
 	if i < 0 {
-		s.respond(w, r, "", http.StatusUnprocessableEntity, errorBody("unknown_item"))
+		s.rejectOrder(w, r, "", http.StatusUnprocessableEntity, "unknown_item")
 		return
 	}
 	if req.Quantity < 1 {
-		s.respond(w, r, "", http.StatusUnprocessableEntity, errorBody("invalid_quantity"))
+		s.rejectOrder(w, r, "", http.StatusUnprocessableEntity, "invalid_quantity")
 		return
 	}
 	p := products[i]
@@ -134,12 +143,18 @@ func (s service) order(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.log.write(logOrderCreated)
 	s.respond(w, r, caseOrder, http.StatusCreated, map[string]any{
 		"order_id":    orderID(p.ID, req.Quantity),
 		"item_id":     p.ID,
 		"quantity":    req.Quantity,
 		"total_price": p.Price * req.Quantity,
 	})
+}
+
+func (s service) rejectOrder(w http.ResponseWriter, r *http.Request, c Case, status int, code string) {
+	s.log.write(logOrderRejected)
+	s.respond(w, r, c, status, errorBody(code))
 }
 
 func orderID(itemID, quantity int) string {

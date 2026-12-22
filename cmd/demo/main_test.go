@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +39,83 @@ func TestRunRejectsUnknownMutation(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "status-items") {
 		t.Errorf("stderr does not list available names: %q", stderr)
+	}
+}
+
+func TestRunRejectsUnknownDropLog(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	getenv := func(key string) string {
+		if key == "DEMO_DROP_LOG" {
+			return "no-such"
+		}
+		return ""
+	}
+	var out, errOut bytes.Buffer
+	code := run(ctx, []string{"--addr", "127.0.0.1:0", "--version", "v1"}, getenv, &out, &errOut)
+	if code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "order_created") {
+		t.Errorf("code = %d, stdout = %q, stderr = %q, want 2 and no server", code, out.String(), errOut.String())
+	}
+}
+
+func TestRunAppendsLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "demo.log")
+	if err := os.WriteFile(path, []byte("before\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r, w := io.Pipe()
+	var stderr bytes.Buffer
+	done := make(chan int, 1)
+	getenv := func(key string) string {
+		if key == "DEMO_DROP_LOG" {
+			return "items_listed"
+		}
+		return ""
+	}
+	go func() {
+		code := run(ctx, []string{"--addr", "127.0.0.1:0", "--version", "v9", "--log", path}, getenv, w, &stderr)
+		_ = w.Close()
+		done <- code
+	}()
+
+	line, err := bufio.NewReader(r).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read first line: %v (stderr %q)", err, stderr.String())
+	}
+	addr := strings.TrimPrefix(strings.TrimSpace(line), "listening ")
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, p := range []string{"/items", "/items/1"} {
+		res, err := client.Get("http://" + addr + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := res.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client.CloseIdleConnections()
+	cancel()
+	if code := <-done; code != 0 {
+		t.Errorf("code = %d, stderr = %q", code, stderr.String())
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(data)
+	if !strings.HasPrefix(got, "before\n") || strings.Count(got, "\n") != 2 ||
+		!strings.Contains(got, `"event":"item_viewed","version":"v9"`) {
+		t.Errorf("log = %q", got)
+	}
+}
+
+func TestRunLogUnavailable(t *testing.T) {
+	code, stdout, stderr := runStopped("", "--addr", "127.0.0.1:0", "--version", "v1", "--log", t.TempDir())
+	if code != 1 || stdout != "" {
+		t.Errorf("code = %d, stdout = %q, stderr = %q, want 1 and no server", code, stdout, stderr)
 	}
 }
 

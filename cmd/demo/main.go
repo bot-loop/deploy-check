@@ -46,11 +46,12 @@ func checkAddr(addr, podIP string) error {
 }
 
 // run은 ctx가 끝날 때까지 서비스를 실행하고 종료 코드를 돌려준다.
-func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) (code int) {
 	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	addr := fs.String("addr", "", "listen address, 127.0.0.1:<port> or $POD_IP:<port> (required)")
 	version := fs.String("version", "", "value of the X-Demo-Version header (required)")
+	logPath := fs.String("log", "", "file to append JSON Lines event logs to")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -72,7 +73,25 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		return fail(exitUsage, err)
 	}
 
-	config := demo.Config{Version: *version, Mutation: mutation}
+	dropLog, err := demo.ParseLogKind(getenv("DEMO_DROP_LOG"))
+	if err != nil {
+		return fail(exitUsage, err)
+	}
+
+	config := demo.Config{Version: *version, Mutation: mutation, DropLog: dropLog}
+	// listening을 알리기 전에 만들어 비교가 시작할 때 파일이 있게 한다.
+	if *logPath != "" {
+		file, err := os.OpenFile(*logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			return fail(exitServe, err)
+		}
+		defer func() {
+			if err := file.Close(); err != nil {
+				code = fail(exitServe, err)
+			}
+		}()
+		config.Log = file
+	}
 	// DATABASE_URL이 있는데 접속하지 못하면 저장소 없이 시작하지 않는다.
 	if url := getenv("DATABASE_URL"); url != "" {
 		openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)

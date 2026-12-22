@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ type Config struct {
 	Repeat                        int           // 1~10
 	Timeout                       time.Duration // 전체 상한
 	AllowWrites                   bool          // GET과 HEAD 외의 요청을 보냄
+	Logs                          *LogConfig    // nil이면 로그를 비교하지 않음
 }
 
 // check는 요청을 보내기 전에 입력을 거부하고 primary, candidate, secondary 순서의 대상 주소를 돌려준다.
@@ -64,6 +66,9 @@ func (c Config) check() ([3]string, error) {
 		}
 		seen[key], targets[i] = true, target
 	}
+	if c.Logs != nil {
+		return targets, c.Logs.check()
+	}
 	return targets, nil
 }
 
@@ -84,7 +89,8 @@ func hostPort(target string) string {
 }
 
 // Run은 요청마다 primary, candidate, secondary 순서로 Repeat번 보내고 비교한다.
-// 오류는 run.ErrInput만 돌려주고 요청 실패는 판정으로 나온다.
+// Logs가 있으면 그동안 늘어난 로그의 종류도 비교한다.
+// 오류는 run.ErrInput만 돌려주고 요청과 로그 읽기의 실패는 판정으로 나온다.
 func Run(ctx context.Context, c Config) (Report, error) {
 	targets, err := c.check()
 	if err != nil {
@@ -106,6 +112,15 @@ func Run(ctx context.Context, c Config) (Report, error) {
 		Repeat:         c.Repeat,
 		StartedAt:      time.Now().UTC(),
 		Requests:       []RequestResult{},
+	}
+	var marks logMarks
+	if c.Logs != nil {
+		// 로그를 읽지 못할 비교는 요청을 보내지 않는다.
+		if marks, err = markLogs(*c.Logs); err != nil {
+			logs := newLogReport(c.Logs.Field)
+			logs.Verdict, logs.Reason = run.Undecidable, run.LogUnreadable
+			return finish(report, &logs), nil
+		}
 	}
 	for _, req := range c.Requests.Items {
 		t := newTally()
@@ -129,18 +144,50 @@ func Run(ctx context.Context, c Config) (Report, error) {
 		res.Verdict, res.Reason = judge(failed, t, s)
 		// 상한이나 취소로 끊긴 요청은 대상의 오류와 구분한다.
 		if res.Reason == run.RequestError {
-			switch {
-			case ctx.Err() != nil:
-				res.Reason = run.Cancelled
-			case runCtx.Err() != nil:
-				res.Reason = run.Timeout
+			if reason := interrupted(ctx, runCtx); reason != "" {
+				res.Reason = reason
 			}
 		}
 		report.Requests = append(report.Requests, res)
 	}
-	report.Verdict, report.Reason = overall(report.Requests)
+	if c.Logs == nil {
+		return finish(report, nil), nil
+	}
+	select {
+	case <-time.After(c.Logs.Settle):
+	case <-runCtx.Done():
+	}
+	logs := newLogReport(c.Logs.Field)
+	// 끊긴 비교는 로그가 다 쓰였다고 볼 수 없다.
+	if reason := interrupted(ctx, runCtx); reason != "" {
+		logs.Verdict, logs.Reason = run.Undecidable, reason
+	} else {
+		logs = compareLogs(*c.Logs, marks)
+	}
+	return finish(report, &logs), nil
+}
+
+// interrupted는 비교가 취소나 전체 상한으로 끊긴 이유를 돌려준다. 끊기지 않았으면 빈 값이다.
+func interrupted(ctx, runCtx context.Context) run.Reason {
+	switch {
+	case ctx.Err() != nil:
+		return run.Cancelled
+	case runCtx.Err() != nil:
+		return run.Timeout
+	}
+	return ""
+}
+
+// finish는 응답과 로그의 판정을 합쳐 보고를 마친다.
+func finish(report Report, logs *LogReport) Report {
+	verdicts := report.Requests
+	if logs != nil {
+		report.Logs = logs
+		verdicts = append(slices.Clone(verdicts), RequestResult{Verdict: logs.Verdict, Reason: logs.Reason})
+	}
+	report.Verdict, report.Reason = overall(verdicts)
 	report.FinishedAt = time.Now().UTC()
-	return report, nil
+	return report
 }
 
 // judge는 위에서부터 먼저 맞는 규칙으로 요청의 판정을 정한다.

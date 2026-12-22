@@ -33,6 +33,12 @@ func compareCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	fs.IntVar(&c.Repeat, "repeat", 3, "times each request is sent, 1 to 10")
 	fs.DurationVar(&c.Timeout, "timeout", 5*time.Minute, "limit for the whole comparison")
 	fs.BoolVar(&c.AllowWrites, "allow-writes", false, "send requests other than GET and HEAD")
+	var logs compare.LogConfig
+	fs.StringVar(&logs.Primary, "primary-log", "", "JSON Lines log of primary, given with the other two")
+	fs.StringVar(&logs.Secondary, "secondary-log", "", "JSON Lines log of secondary")
+	fs.StringVar(&logs.Candidate, "candidate-log", "", "JSON Lines log of candidate")
+	fs.StringVar(&logs.Field, "log-field", "event", "field that names the kind of a log line")
+	fs.DurationVar(&logs.Settle, "log-settle", 2*time.Second, "wait for logs after the last request, 0 to 1m")
 	out := fs.String("out", "out", "directory for compare.json and spans.jsonl")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -50,6 +56,10 @@ func compareCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	if c.Primary == "" || c.Secondary == "" || c.Candidate == "" || *requests == "" {
 		return fail(exitUsage, errors.New("--primary, --secondary, --candidate and --requests are required\n"+usage))
+	}
+	// 일부만 주면 compare.Run이 거부한다.
+	if logs.Primary != "" || logs.Secondary != "" || logs.Candidate != "" {
+		c.Logs = &logs
 	}
 	cmd.TargetVersion = c.TargetVersion
 	if err := runrecord.Check(runrecord.Run{
@@ -88,6 +98,9 @@ func saveReport(dir string, cmd runrecord.Command, report compare.Report) error 
 		"bot.deploy_check.difference_count": differences,
 		"bot.deploy_check.noise_count":      noise,
 	}
+	if report.Logs != nil {
+		cmd.Extra["bot.deploy_check.log_missing_count"] = len(report.Logs.Missing)
+	}
 	span, err := runrecord.CommandSpan(cmd)
 	if err != nil {
 		return err
@@ -102,7 +115,7 @@ func saveReport(dir string, cmd runrecord.Command, report compare.Report) error 
 	return pending.Commit()
 }
 
-// printReport의 필드 이름과 값은 대상 응답에서 온 것이라 printQuoted로 쓴다.
+// printReport의 필드 이름, 값, 로그 종류는 대상에서 온 것이라 printQuoted로 쓴다.
 func printReport(w io.Writer, report compare.Report) {
 	_, _ = fmt.Fprintf(w, "verdict: %s%s\n", report.Verdict, reasonSuffix(report.Reason))
 	for _, r := range report.Requests {
@@ -113,6 +126,17 @@ func printReport(w io.Writer, report compare.Report) {
 			printQuoted(w, "    ", "primary: "+d.Primary)
 			printQuoted(w, "    ", "secondary: "+d.Secondary)
 			printQuoted(w, "    ", "candidate: "+d.Candidate)
+		}
+	}
+	if l := report.Logs; l != nil {
+		_, _ = fmt.Fprintf(w, "logs: %s%s (missing %d, added %d, noise %d, unparsed %d/%d/%d)\n",
+			l.Verdict, reasonSuffix(l.Reason), len(l.Missing), len(l.Added), len(l.Noise),
+			l.Unparsed.Primary, l.Unparsed.Secondary, l.Unparsed.Candidate)
+		for _, kind := range l.Missing {
+			printQuoted(w, "  ", "missing: "+kind)
+		}
+		for _, kind := range l.Added {
+			printQuoted(w, "  ", "added: "+kind)
 		}
 	}
 }

@@ -406,6 +406,9 @@ func TestReportJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(string(data), `"logs"`) {
+		t.Errorf("로그를 비교하지 않았는데 logs가 있음: %s", data)
+	}
 	for _, want := range []string{
 		`"schema_version":1`, `"service":"demo"`, `"target_version":"v2"`, `"requests_digest":"sha256:abc"`,
 		`"repeat":3`, `"verdict":"pass"`, `"noise":[]`, `"differences":[]`, `"path":"/a"`,

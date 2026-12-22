@@ -36,6 +36,8 @@ const usage = `usage: deploycheck run --suite expect/<service> --target <url> --
                        --target-version <version> --bot-version <version>
                        --trigger <human|schedule|interject|bot> --data-scope internal
                        [--repeat 3] [--timeout 5m] [--allow-writes] [--out out]
+                       [--primary-log <file> --secondary-log <file> --candidate-log <file>
+                       [--log-field event] [--log-settle 2s]]
        deploycheck db-sweep [--older-than 1h] [--dry-run]
        deploycheck lint [--root expect]
        deploycheck expect-guard --repo <owner/name> --pr <number> --head <sha> [--base HEAD] [--root expect] [--summary <file>]
