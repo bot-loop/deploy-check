@@ -7,12 +7,21 @@ import (
 	"testing"
 )
 
+func writeResult(t *testing.T, dir string, r Result) {
+	t.Helper()
+	p, err := PrepareResult(dir, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Commit(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestWriteResult(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "out")
 	for _, verdict := range []Verdict{Pass, Fail} {
-		if err := WriteResult(dir, Result{SchemaVersion: 1, Verdict: verdict, Files: []FileResult{}}); err != nil {
-			t.Fatal(err)
-		}
+		writeResult(t, dir, Result{SchemaVersion: 1, Verdict: verdict, TargetVersion: "v2", Files: []FileResult{}})
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -37,7 +46,7 @@ func TestWriteResult(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got["verdict"] != "fail" || got["schema_version"] != 1.0 || got["files"] == nil {
+	if got["verdict"] != "fail" || got["schema_version"] != 1.0 || got["target_version"] != "v2" || got["files"] == nil {
 		t.Fatalf("result = %s", data)
 	}
 	if _, ok := got["reason"]; ok {
@@ -50,13 +59,47 @@ func TestRemoveResult(t *testing.T) {
 	if err := RemoveResult(dir); err != nil {
 		t.Fatalf("missing result: %v", err)
 	}
-	if err := WriteResult(dir, Result{}); err != nil {
-		t.Fatal(err)
-	}
+	writeResult(t, dir, Result{})
 	if err := RemoveResult(dir); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "result.json")); !os.IsNotExist(err) {
 		t.Fatalf("result remains: %v", err)
 	}
+}
+
+func TestPendingResult(t *testing.T) {
+	dir := t.TempDir()
+	p, err := PrepareResult(dir, Result{Verdict: Pass})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "result.json")); !os.IsNotExist(err) {
+		t.Fatalf("result exists before commit: %v", err)
+	}
+	if err := p.Discard(); err != nil {
+		t.Fatal(err)
+	}
+	assertEntries := func(want ...string) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != len(want) {
+			t.Fatalf("entries = %v, want %v", entries, want)
+		}
+	}
+	assertEntries()
+
+	if p, err = PrepareResult(dir, Result{Verdict: Pass}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "result.json", "keep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Commit(); err == nil {
+		t.Fatal("commit onto a directory must fail")
+	}
+	assertEntries("result.json")
 }

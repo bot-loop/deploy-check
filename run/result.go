@@ -46,6 +46,7 @@ type Result struct {
 	SchemaVersion  int          `json:"schema_version"`
 	Service        string       `json:"service"`
 	Target         string       `json:"target"`
+	TargetVersion  string       `json:"target_version"` // 호출한 쪽이 준 값. 응답에서 읽지 않음
 	SuiteDigest    string       `json:"suite_digest"`
 	ExpectedSource string       `json:"expected_source"`
 	HurlVersion    string       `json:"hurl_version"` // 실제로 읽은 값. 못 읽었으면 ""
@@ -84,27 +85,37 @@ func RemoveResult(dir string) error {
 	return err
 }
 
-// WriteResult는 dir/result.json을 권한 0600으로 쓴다. 임시 파일에 쓴 뒤 이름을 바꾼다.
-func WriteResult(dir string, r Result) (err error) {
+// Pending은 임시 파일에 썼고 아직 result.json이 아닌 결과다.
+type Pending struct{ tmp, path string }
+
+// PrepareResult는 r을 dir의 임시 파일(권한 0600)에 쓴다. Commit이나 Discard로 끝내야 한다.
+func PrepareResult(dir string, r Result) (_ *Pending, err error) {
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return err
+		return nil, err
 	}
 	tmp, err := os.CreateTemp(dir, "."+resultFile+"-*")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, os.Remove(tmp.Name()))
-		}
-	}()
+	p := &Pending{tmp: tmp.Name(), path: filepath.Join(dir, resultFile)}
 	_, werr := tmp.Write(append(data, '\n'))
 	if err := errors.Join(werr, tmp.Close()); err != nil {
-		return err
+		return nil, errors.Join(err, p.Discard())
 	}
-	return os.Rename(tmp.Name(), filepath.Join(dir, resultFile))
+	return p, nil
 }
+
+// Commit은 임시 파일의 이름을 result.json으로 바꾼다. 실패하면 임시 파일을 지운다.
+func (p *Pending) Commit() error {
+	if err := os.Rename(p.tmp, p.path); err != nil {
+		return errors.Join(err, p.Discard())
+	}
+	return nil
+}
+
+// Discard는 임시 파일을 지운다.
+func (p *Pending) Discard() error { return os.Remove(p.tmp) }

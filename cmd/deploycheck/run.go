@@ -6,21 +6,28 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/bot-loop/deploy-check/run"
+	"github.com/bot-loop/deploy-check/runrecord"
 )
 
 func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var c run.Config
+	var rec runrecord.Run
 	fs := flag.NewFlagSet("deploycheck run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.Suite, "suite", "", "expectation directory, expect/<service> (required)")
 	fs.StringVar(&c.Target, "target", "", "target URL, http(s)://host[:port] (required)")
 	fs.StringVar(&c.HurlPath, "hurl", "hurl", "hurl executable")
 	fs.DurationVar(&c.Timeout, "timeout", 2*time.Minute, "limit for the whole run")
-	out := fs.String("out", "out", "directory for result.json")
+	out := fs.String("out", "out", "directory for result.json and spans.jsonl")
+	fs.StringVar(&rec.TargetVersion, "target-version", "", "version deployed at the target (required)")
+	fs.StringVar(&rec.BotVersion, "bot-version", "", "version of this bot (required)")
+	fs.StringVar(&rec.Trigger, "trigger", "", "human, schedule, interject or bot (required)")
+	fs.StringVar(&rec.DataScope, "data-scope", "", "data at the target, internal only (required)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -38,6 +45,9 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if c.Suite == "" || c.Target == "" {
 		return fail(exitUsage, errors.New("--suite and --target are required\n"+usage))
 	}
+	if err := runrecord.Check(rec); err != nil {
+		return fail(exitUsage, err)
+	}
 
 	res, err := run.Run(ctx, c)
 	if errors.Is(err, run.ErrInput) {
@@ -46,8 +56,10 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if err != nil {
 		return fail(exitRecord, err)
 	}
+	res.TargetVersion = rec.TargetVersion
 	printResult(stdout, res)
-	if err := run.WriteResult(*out, res); err != nil {
+	rec.Result = res
+	if err := save(*out, rec); err != nil {
 		return fail(exitRecord, err)
 	}
 	switch res.Verdict {
@@ -58,6 +70,22 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	default:
 		return exitUndecidable
 	}
+}
+
+// save는 span을 남긴 실행만 result.json을 갖게 한다.
+func save(dir string, rec runrecord.Run) error {
+	span, err := runrecord.Span(rec)
+	if err != nil {
+		return err
+	}
+	pending, err := run.PrepareResult(dir, rec.Result)
+	if err != nil {
+		return err
+	}
+	if err := runrecord.Append(filepath.Join(dir, "spans.jsonl"), span); err != nil {
+		return errors.Join(err, pending.Discard())
+	}
+	return pending.Commit()
 }
 
 func printResult(w io.Writer, res run.Result) {
