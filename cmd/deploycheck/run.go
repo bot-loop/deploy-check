@@ -48,9 +48,7 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return code
 	}
 	// 이번 실행이 결과를 남기지 못해도 이전 통과 결과가 읽히지 않게 인자를 보기 전에 지운다.
-	// 알림 대상과 노트는 앞 실행의 result.json에서 만든 것이라 같이 지운다.
-	dir := flagValue(fs, args, "out")
-	if err := errors.Join(run.RemoveResult(dir), removeOutputs(dir, suspectsFile, notesFile, markdownFile)); err != nil {
+	if err := removeRunOutputs(flagValue(fs, args, "out")); err != nil {
 		return fail(exitRecord, err)
 	}
 	if parseErr != nil {
