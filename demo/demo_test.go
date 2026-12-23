@@ -113,6 +113,8 @@ func TestOrderRejections(t *testing.T) {
 		{"null item", `{"item_id":null,"quantity":1}`, 422, "item_id_required"},
 		{"unknown item", `{"item_id":4,"quantity":1}`, 422, "unknown_item"},
 		{"zero quantity", `{"item_id":1,"quantity":0}`, 422, "invalid_quantity"},
+		{"too many", `{"item_id":1,"quantity":10001}`, 422, "invalid_quantity"},
+		{"overflow", `{"item_id":1,"quantity":9223372036854775807}`, 422, "invalid_quantity"},
 		{"no quantity", `{"item_id":1}`, 422, "invalid_quantity"},
 	}
 	h := New("v1", Mutation{})
@@ -124,6 +126,13 @@ func TestOrderRejections(t *testing.T) {
 			}
 			assertBody(t, got.body, map[string]any{"error": tt.code})
 		})
+	}
+}
+
+func TestOrderMaxQuantity(t *testing.T) {
+	got := send(t, New("v1", Mutation{}), request{http.MethodPost, "/orders", `{"item_id":2,"quantity":10000}`})
+	if got.status != http.StatusCreated || got.body["total_price"] != float64(35000000) {
+		t.Errorf("status = %d, body = %v", got.status, got.body)
 	}
 }
 

@@ -221,9 +221,15 @@ func TestFindReasons(t *testing.T) {
 		"no_history":    {ahead, noFrom(nil), run.NoPreviousPass},
 		"no_pass":       {ahead, noFrom(history{}), run.NoPreviousPass},
 		"history_error": {ahead, noFrom(history{version: "v1", err: errors.New("broken")}), run.NoPreviousPass},
-		"not_ahead":     {api(t, "behind", 0), query(), run.RangeNotAhead},
-		"limit":         {api(t, "ahead", 501), query(), run.RangeLimit},
-		"api":           {api(t, "ahead", 1), query(), run.GitHubAPI},
+		"digest_to": {ahead, func() Query {
+			q := query()
+			q.TargetVersion = "sha256:" + strings.Repeat("a", 64)
+			return q
+		}(), run.RefInvalid},
+		"digest_from": {ahead, noFrom(history{version: "sha256:" + strings.Repeat("a", 64)}), run.RefInvalid},
+		"not_ahead":   {api(t, "behind", 0), query(), run.RangeNotAhead},
+		"limit":       {api(t, "ahead", 501), query(), run.RangeLimit},
+		"api":         {api(t, "ahead", 1), query(), run.GitHubAPI},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r, err := Find(context.Background(), tc.client, tc.query)

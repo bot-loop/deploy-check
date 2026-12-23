@@ -24,6 +24,7 @@ type fake struct {
 	pulls   map[string][]map[string]any
 	mergers map[string]map[string]any // "/pulls/{번호}"
 	files   map[string][]string       // "/pulls/{번호}/files"
+	renamed map[string]string         // 이름을 바꾼 파일의 이전 이름
 	fail    string                    // 이 경로로 끝나는 요청은 500
 	paths   []string
 }
@@ -69,7 +70,11 @@ func (f *fake) client(t *testing.T) *ghapi.Client {
 		case strings.HasSuffix(path, "/files"):
 			list := []map[string]string{}
 			for _, name := range page(r, f.files[path]) {
-				list = append(list, map[string]string{"filename": name})
+				item := map[string]string{"filename": name}
+				if old := f.renamed[name]; old != "" {
+					item["previous_filename"] = old
+				}
+				list = append(list, item)
 			}
 			body = list
 		case f.mergers[path] != nil:
@@ -150,6 +155,18 @@ func TestBetween(t *testing.T) {
 	between(t, f, Options{})
 	if slices.ContainsFunc(f.paths, func(p string) bool { return strings.HasSuffix(p, "/files") }) {
 		t.Errorf("WithFiles가 아닌데 파일을 읽음: %v", f.paths)
+	}
+}
+
+func TestBetweenRenamedFile(t *testing.T) {
+	f := &fake{status: "ahead", commits: []string{"c1"},
+		pulls:   map[string][]map[string]any{"c1": {pr(12, 2, "dev-a", "User")}},
+		files:   map[string][]string{"/pulls/12/files": {"b.go", "c.go"}},
+		renamed: map[string]string{"b.go": "a.go"},
+	}
+	got := between(t, f, Options{WithFiles: true})
+	if len(got.PRs) != 1 || !slices.Equal(got.PRs[0].Files, []string{"b.go", "a.go", "c.go"}) {
+		t.Errorf("prs = %+v", got.PRs)
 	}
 }
 

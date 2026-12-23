@@ -116,6 +116,7 @@ PR 커밋을 받아 둔 git 저장소의 루트에서 실행함. CI 워크플로
 - API 주소는 `GITHUB_API_URL`, 없으면 `https://api.github.com`
 - 약해진 단언 종류: `file_removed`, `request_removed`, `status_changed`, `status_widened`, `assert_removed`, `duration_relaxed`, `option_added`, `unreadable`. 표시만 하고 통과 여부는 라벨로 정함
 - 요청 본문·요청 헤더·`[Query]`·`[Captures]` 변경과 응답 줄의 HTTP 버전 삭제는 표시하지 않음
+- `--summary`는 900KiB까지 씀(Actions 요약 상한 1MiB). 바뀐 파일 표는 450KiB까지. 넘는 행은 수만 적고, 내용은 job 로그의 `changed:`, `weakened:` 줄에서 확인함
 - 브랜치 보호(필수 검사, Code Owners 리뷰)가 없으면 검사가 실패해도 병합할 수 있음
 
 ## 실행과 판정
@@ -168,6 +169,8 @@ deploycheck job --service <이름> --version <버전> --image <이미지> --targ
 - 클러스터 밖에서는 `--context`가 필수. 안에서는 Pod의 ServiceAccount를 쓰고 `--context`, `--kubeconfig`를 거부함
 - `--image`는 `latest`가 아닌 태그나 다이제스트가 있어야 함. 이미지는 `deploy/Dockerfile`로 만들고 `/expect/<service>`에 기대값을 담음
 - Job 이름은 `dc-<run_id>`. Pod 로그의 결과 줄을 읽고 요청한 실행의 것인지, 컨테이너 종료 코드와 맞는지 대조함
+- Job 생성이 4xx 거절이 아닌 오류(시간 초과, 연결 끊김, 5xx)로 끝나면 Job을 조회해 이 확인의 것이면 지움. 조회나 삭제에 실패하면 `cleanup_error`를 남김
+- 통과 결과에 `version_checked`가 없으면 `job_result`
 - 수집이 끝나거나 취소되거나 실패하면 Job과 Pod을 지움. 삭제에 실패하면 판정은 그대로 두고 `cleanup_error`를 남기며 600초 뒤 TTL이 지움
 - 판정 불가 이유: `job_create`, `job_api`, `job_timeout`, `job_pod`, `job_result`, `version_mismatch`, `cancelled`
 - 종료 코드는 `run`과 같음
@@ -426,10 +429,10 @@ GITHUB_TOKEN=<읽기 토큰> deploycheck suspects --result out/result.json --rep
 
 - 판정이 `fail`인 `result.json`만 받음. 알림은 보내지 않고 대상까지만 계산함
 - `--from`이 없으면 `--spans`(기본 `<out>/spans.jsonl`)에서 같은 서비스의 기대값 확인이 마지막으로 통과한 `target_version`. `--to`가 없으면 결과의 `target_version`
-- 버전이 커밋이나 태그 이름이어야 함. 다이제스트처럼 다른 값이면 `--from`과 `--to`를 줌
+- 버전이 커밋이나 태그 이름이어야 함. 다이제스트처럼 다른 값이면 `--from`과 `--to`를 줌. `handle`에는 이 인자가 없어 `ref_invalid`로 남음
 - PR은 compare API의 커밋마다 연결된 병합 PR을 읽음. 커밋 제목의 `(#번호)`는 쓰지 않음
 - 정렬: 실패한 기대값 파일과 겹치는 수가 많은 것, 병합이 늦은 것, 번호가 큰 것 순
-- 겹침: PR의 파일이 `expect/<service>/<실패한 파일>`이거나 `suspect_paths[<실패한 파일>]`의 접두어로 시작함. PR 파일이 3,000개면 겹침 없음으로 처리하고 표준 오류에 남김
+- 겹침: PR의 파일이 `expect/<service>/<실패한 파일>`이거나 `suspect_paths[<실패한 파일>]`의 접두어로 시작함. 이름을 바꾼 파일은 이전 이름도 봄. PR 파일이 3,000개면 겹침 없음으로 처리하고 표준 오류에 남김
 - 대상은 정렬 순서의 작성자(중복 없음). 작성자가 봇이면 병합한 사람(`role: merger`), 그 사람도 봇이면 뺌
 - 결과는 `<out>/suspects.json`과 `spans.jsonl`. span에는 PR 번호와 개수만 넣음. `bot.rule_version`은 `--rules` 파일의 다이제스트, 없으면 빈 내용의 다이제스트
 - `handle`은 `source_repository`가 있는 서비스가 실패하면 같은 계산을 해 `<out>/<service>/suspects.json`을 남김. 계산에 실패해도 확인의 판정과 종료 코드는 그대로
@@ -437,9 +440,12 @@ GITHUB_TOKEN=<읽기 토큰> deploycheck suspects --result out/result.json --rep
 | 이유 | 조건 |
 |---|---|
 | `no_previous_pass` | 이전 통과가 없거나 `spans.jsonl`을 읽지 못함 |
+| `ref_invalid` | `from`이나 `to`가 커밋·태그 이름이 아님(`handle`의 다이제스트 버전). `suspects` 명령의 인자와 결과 값은 종료 코드 2 |
 | `range_not_ahead` | `to`가 `from`보다 뒤이거나 갈라짐. 같으면 빈 목록 |
 | `range_limit` | 커밋 500개 초과 |
 | `github_api` | API 오류, 응답 잘림, 요청 제한. 일부만 읽은 목록은 내지 않음 |
+
+한계: compare API의 첫 페이지는 바뀐 파일의 patch를 함께 실어, 큰 범위는 응답 상한 8MiB를 넘어 `github_api`가 될 수 있음(`notes`도 같음). 어느 크기에서 넘는지는 재지 않음
 
 종료 코드는 대상이 정해지면 0, 위 이유가 있으면 3, 인자·입력 오류 2, 저장 실패 4
 
@@ -452,7 +458,7 @@ GITHUB_TOKEN=<읽기 토큰> deploycheck notes --repo <소유자/저장소> --fr
 ```
 
 - 두 버전 사이의 병합 PR을 규칙으로 절에 나눔. 모델을 쓰지 않음. 결과는 `<out>/notes.json`, `notes.md`, `spans.jsonl`
-- `--result`의 서비스, 버전, 판정을 적고 `--check-url`을 결과 링크로 씀. 사용자 정보나 공백이 있는 주소, `https`가 아닌 주소는 거부함
+- `--result`의 서비스, 버전, 판정을 적고 `--check-url`을 결과 링크로 씀. 사용자 정보나 공백이 있는 주소, `https`가 아닌 주소, 2,048바이트를 넘는 주소는 거부함. `GITHUB_SERVER_URL`도 같음
 - PR 링크의 기준 주소는 `GITHUB_SERVER_URL`, 없으면 `https://github.com`
 - 규칙 파일이 없으면 실행 파일에 넣은 [notes/rules.yaml](notes/rules.yaml)을 씀. 모르는 필드, `sections`에 없는 절, 겹치는 절 id·라벨·type은 거부함
 
@@ -464,6 +470,7 @@ GITHUB_TOKEN=<읽기 토큰> deploycheck notes --repo <소유자/저장소> --fr
 4. 그 밖은 `fallback`
 
 - 빈 절은 쓰지 않음. 절 안의 순서는 병합 시각, 번호 오름차순
+- 절 제목도 PR 제목과 같은 방식으로 이스케이프함
 - PR 제목은 제어 문자를 공백으로 바꾸고 200자에서 자른 뒤 ASCII 문장 부호에 백슬래시, `@` 뒤에 폭 없는 공백을 넣음. 본문은 `notes.md`에 넣지 않고 `notes.json`에 4,000자까지 실음
 - `notes.md`는 65,536바이트까지. 넘으면 뒤 절의 항목부터 줄이고 「표시하지 않은 PR N건」을 적음
 - 확인이 실패나 판정 불가여도 노트를 쓰고 종료 코드 0. `range_not_ahead`, `range_limit`, `github_api`는 노트 없이 span만 남기고 3, 인자·입력 오류 2, 저장 실패 4
@@ -488,13 +495,13 @@ deploycheck summarize --notes out/notes.json --response <응답 JSON> \
 |---|---|
 | `empty` | 공백뿐임 |
 | `too_long` | 300자를 넘음 |
-| `unsafe` | 제어 문자, 줄바꿈, `http://`, `https://`, `@`, `<`, `>`, `[`, `]`, 백틱이 있음 |
+| `unsafe` | 제어 문자, 서식 문자(Unicode `Cf`: U+202E, 폭 없는 공백 등), 줄바꿈, `http://`, `https://`, `@`, `<`, `>`, `[`, `]`, 백틱이 있음 |
 | `multiple_sentences` | `.`, `!`, `?` 뒤에 공백과 다른 글자가 이어짐 |
 | `no_reference` | `#번호`가 없음 |
 | `unknown_reference` | `#번호` 가운데 하나라도 노트의 PR 목록에 없음 |
 
 - 검사는 번호가 노트의 PR인지만 확인함. 문장의 내용이 PR과 맞는지는 사람이 읽고 확인해야 함
-- `#번호`가 아닌 표기(`GH-12` 등)는 근거로 세지 않고 검사하지도 않음. GitHub 화면에서는 링크가 될 수 있음
+- `#번호`가 아닌 표기(`GH-12`, `owner/repo#1`, 커밋 SHA 등)는 근거로 세지 않고 검사하지도 않음. GitHub 화면에서는 링크가 될 수 있음
 - `notes.md`가 65,536바이트를 넘으면 PR 항목을 다 줄인 뒤 요약 문장을 뒤에서부터 줄이고 줄인 수를 적음
 - 남은 문장이 없으면 요약 절을 빼고 `summary_empty`, 종료 코드 3. 규칙으로 만든 노트는 그대로 씀
 - 응답이 JSON이 아니거나 `sentences`가 없거나 100개를 넘으면 노트를 바꾸지 않고 `summary_empty` span을 남긴 뒤 3. 인자 오류, `notes.json` 오류, 응답 파일을 못 읽는 오류는 2, 저장 실패 4
@@ -524,11 +531,12 @@ deploycheck summarize --notes out/notes.json --response <응답 JSON> \
 - `deploycheck suspects`: 정렬, 페이지 넘김, 봇 처리, 오류는 `httptest` 가짜 API로 확인함. 실제 GitHub에서는 이 저장소의 커밋 4개 범위(PR 4개, 겹침 1개)와 갈라진 브랜치(`range_not_ahead`)를 실행함. 비공개 저장소의 토큰 권한, 다른 브랜치를 거쳐 들어온 PR, 봇 PR, 3,000개 파일 PR은 실제로 확인하지 않음
 - `handle`의 관련 PR 계산: 처리기와 저장은 단위 테스트로, 실패한 Job에서 `suspects.json`까지 이어지는 명령 전체는 가짜 GitHub·Kubernetes API 서버로 확인함. 실제 GitHub와 클러스터에서는 실행하지 않음
 - `deploycheck notes`: 분류, Markdown 이스케이프, 길이 제한, 저장 실패는 단위 테스트와 `httptest` 가짜 API로 확인함. 실제 GitHub에서는 이 저장소의 PR 7개 범위와 뒤집은 범위(`range_not_ahead`)를 실행함
-- `deploycheck notes`: GitHub의 `gfm` 렌더러에서 이스케이프한 멘션, URL, HTML은 글자로 남음. 제목의 `#12`, `GH-12`는 백슬래시를 붙여도 이슈 링크가 됨. 메신저 화면에서 보이는 모양과 폭 없는 공백이 모든 화면에서 멘션을 막는지는 확인하지 않음
+- `deploycheck notes`: GitHub의 `gfm` 렌더러에서 이스케이프한 멘션, URL, HTML은 글자로 남음. 제목의 `#12`, `GH-12`, `owner/repo#1`, 커밋 SHA(`owner/repo@<SHA>` 포함)는 백슬래시를 붙여도 이슈나 커밋 링크가 됨. PR 제목의 서식 문자(U+202E 등)는 거르지 않음. 메신저 화면에서 보이는 모양과 폭 없는 공백이 모든 화면에서 멘션을 막는지는 확인하지 않음
 - `deploycheck summarize`: 문장 검사, 요청 크기 제한, 저장 실패는 녹화 응답과 가짜 모델 단위 테스트로 확인함. 실행 파일은 이 저장소의 PR 3개 범위에서 `notes`, 요청 파일, 손으로 쓴 응답 검사를 이어 실행함. 실제 모델은 부르지 않았고 형식을 지키는 비율, 지워지는 문장의 비율, 문장 내용의 정확성은 확인하지 않음. 런타임 워커가 모델 키 외의 토큰을 갖지 않는지는 `bot-runtime`에서 확인해야 함
 - `deploycheck summarize`: PR 제목만으로 256KiB를 넘는 범위는 요청을 만들지 못하고 종료 코드 2. 실제 범위에서는 겪지 않음
 - 이전 출력 삭제: 인자 오류와 실패 뒤 통과의 경우를 단위 테스트(가짜 Hurl)로 확인함. `job`, `isolated`, `compare`, `suspects`, `notes`의 인자 오류 처리는 바꾸지 않아 플래그 해석 오류면 이전 출력이 남음
 - `deploycheck report`: 판정 합치기와 입력 거부는 단위 테스트로 확인함. 태그 `hurl` 테스트 `TestHurlExampleShape`가 Hurl 8.1.0, 데모 서비스 셋, 가짜 GitHub API로 만든 보고와 예시 JSON의 키와 타입을 대조함. 로그를 비교한 보고와 판정 불가 보고의 모양은 예시에 없음. 다음 단계 저장소가 이 형식을 읽는지는 읽는 쪽 코드가 없어 확인하지 않음
+- 상한 검사(#42): 요약 900KiB, 노트 링크 2,048바이트, 주문 수량 10,000, 생성 오류 뒤 Job 삭제는 단위 테스트로만 확인함. 실제 Actions 요약 표시와 실제 API 서버의 생성 시간 초과는 확인하지 않음. 생성 요청이 조회 뒤에 늦게 처리되면 Job이 남고 `activeDeadlineSeconds`와 TTL이 정리함
 - 승격 제안(`proposal.json`)은 형식만 [v0.2 계약](docs/design/v0.2.md)에 있고 만드는 코드가 없음(#15)
 - 폴더 표의 `계획` 항목은 코드가 없어 검증을 돌리지 못함
 

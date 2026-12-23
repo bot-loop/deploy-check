@@ -48,7 +48,7 @@ type PR struct {
 	MergedBy string // Bot일 때만 채움. 병합한 계정도 봇이면 비움
 	MergedAt time.Time
 	Labels   []string
-	Files    []string // WithFiles일 때만
+	Files    []string // WithFiles일 때만. 이름을 바꾼 파일은 이전 이름도 담음
 	// FilesTruncated는 파일이 상한에 닿아 Files를 비운 것이다.
 	FilesTruncated bool
 }
@@ -207,6 +207,7 @@ func detail(ctx context.Context, c *ghapi.Client, path string, p pull, o Options
 	}
 	files, err := list[struct {
 		Filename string `json:"filename"`
+		Previous string `json:"previous_filename"` // 이름을 바꾼 파일만
 	}](ctx, c, path+"/files", maxFiles)
 	if err != nil {
 		return PR{}, err
@@ -217,6 +218,9 @@ func detail(ctx context.Context, c *ghapi.Client, path string, p pull, o Options
 	}
 	for _, f := range files {
 		pr.Files = append(pr.Files, f.Filename)
+		if f.Previous != "" {
+			pr.Files = append(pr.Files, f.Previous)
+		}
 	}
 	return pr, nil
 }

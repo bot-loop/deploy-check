@@ -25,6 +25,8 @@ import (
 const (
 	notesFile    = "notes.json"
 	markdownFile = "notes.md"
+	// maxLink는 노트에 넣는 주소의 바이트 상한이다. 긴 주소 하나가 notes.md의 65,536바이트를 넘기지 않게 한다.
+	maxLink = 2048
 )
 
 func notesCommand(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
@@ -126,6 +128,9 @@ func notesCommand(ctx context.Context, args []string, getenv func(string) string
 
 // checkLink는 노트에 링크로 넣을 주소를 본다. 노트는 여럿이 읽으므로 사용자 정보가 있는 주소를 받지 않는다.
 func checkLink(name, raw string) error {
+	if len(raw) > maxLink {
+		return fmt.Errorf("%s는 %d바이트 이하여야 함", name, maxLink)
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
 		strings.ContainsFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {

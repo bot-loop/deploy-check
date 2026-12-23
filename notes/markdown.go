@@ -76,7 +76,7 @@ func (n Notes) render(shown []string, hidden []int) string {
 		b.WriteString("\n모델이 쓴 문장이며 PR 번호의 존재만 확인함\n")
 	}
 	for i, s := range n.Sections {
-		fmt.Fprintf(&b, "\n## %s\n\n", s.Title)
+		fmt.Fprintf(&b, "\n## %s\n\n", escape(s.Title))
 		for _, p := range s.PullRequests[:len(s.PullRequests)-hidden[i]] {
 			fmt.Fprintf(&b, "- %s ([#%d](%s))\n", escape(p.Title), p.Number, link(strconv.Itoa(p.Number)))
 		}
