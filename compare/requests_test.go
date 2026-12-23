@@ -51,7 +51,7 @@ func TestLoadRequests(t *testing.T) {
 		"header_tag":        one(", headers: {X-A: !!int secret-value}"),
 		"header_alias":      one(", headers: {X-A: *secret-value}"),
 		"header_duplicate":  one(", headers: {X-A: x, x-a: y}"),
-		"header_control":    one(`, headers: {X-A: "x\ny"}`),
+		"header_control":    one(`, headers: {X-A: "secret-value\n"}`),
 		"unknown_field":     one(", body: x"),
 		"schema_version":    strings.Replace(one(""), "1", "2", 1),
 		"service":           strings.Replace(one(""), "demo", "Demo", 1),
