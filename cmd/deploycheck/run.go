@@ -147,13 +147,13 @@ func save(dir string, rec runrecord.Run) error {
 	return pending.Commit()
 }
 
-// printResult는 Pod 로그에서 읽은 결과도 쓴다. 그 파일 이름은 이 프로세스의 lint를 거치지 않았다.
+// printResult는 Pod 로그에서 읽은 결과도 쓴다. 그 파일 이름, 판정, 이유는 이 프로세스가 검사하지 않은 값이다.
 func printResult(w io.Writer, res run.Result) {
 	_, _ = fmt.Fprintf(w, "verdict: %s%s\n", res.Verdict, reasonSuffix(res.Reason))
 	printQuoted(w, "  ", res.Detail)
 	for _, f := range res.Files {
 		_, _ = fmt.Fprintf(w, "%s: %s%s (requests %d, asserts %d)\n",
-			neutralize(suite.QuotePath(f.Name)), f.Verdict, reasonSuffix(f.Reason), f.Requests, f.Asserts)
+			neutralize(suite.QuotePath(f.Name)), neutralize(string(f.Verdict)), reasonSuffix(f.Reason), f.Requests, f.Asserts)
 		for _, failure := range f.Failures {
 			_, _ = fmt.Fprintf(w, "  request %d, line %d\n", failure.Request, failure.Line)
 			printQuoted(w, "    ", failure.Message)
@@ -161,11 +161,12 @@ func printResult(w io.Writer, res run.Result) {
 	}
 }
 
+// reasonSuffix의 이유는 Pod 로그나 result.json에서 읽은 값일 수 있어 neutralize를 거친다.
 func reasonSuffix(r run.Reason) string {
 	if r == "" {
 		return ""
 	}
-	return " (" + string(r) + ")"
+	return " (" + neutralize(string(r)) + ")"
 }
 
 // 러너는 CR도 줄 끝으로 읽고, "##["는 줄 어디에서나, "::"는 앞 공백을 뗀 줄 머리에서만 명령으로 읽는다.
