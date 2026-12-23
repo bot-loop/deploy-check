@@ -234,6 +234,34 @@ func TestCompareRequestErrorBeforeResponseLimit(t *testing.T) {
 	}
 }
 
+// rawHTTPS는 ClientHello를 받으면 answer를 그대로 보내는 서버의 https 주소를 돌려준다.
+// 클라이언트가 끊을 때까지 연결을 닫지 않는다.
+func rawHTTPS(t *testing.T, answer string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				if _, err := conn.Read(make([]byte, 1)); err != nil {
+					return
+				}
+				_, _ = io.WriteString(conn, answer)
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+	return "https://" + l.Addr().String()
+}
+
 func TestCompareRequestErrorCause(t *testing.T) {
 	closed := httptest.NewServer(reply(`{}`))
 	closed.Close()
@@ -246,6 +274,10 @@ func TestCompareRequestErrorCause(t *testing.T) {
 		"certificate": {untrusted.URL, causeTLS},
 		"tls_to_http": {strings.Replace(serve(t, reply(`{}`)), "http://", "https://", 1), causeTLS},
 		"dns":         {"http://deploy-check.invalid", causeDNS},
+		// TLS도 HTTP도 아닌 바이트는 tls.RecordHeaderError가 된다.
+		"not_tls_nor_http": {rawHTTPS(t, "SSH-2.0-demo\r\n"), causeTLS},
+		// 빈 handshake 레코드는 이쪽이 경고를 보내는 local error가 된다.
+		"local_error": {rawHTTPS(t, "\x16\x03\x03\x00\x00"), causeTLS},
 		"body_read": {serve(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Length", "10")
 			_, _ = io.WriteString(w, "{}")

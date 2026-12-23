@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 )
 
@@ -127,6 +128,23 @@ func TestGuardCommandApproval(t *testing.T) {
 				t.Fatalf("summary = %q, err = %v", data, err)
 			}
 		})
+	}
+}
+
+func TestAppendFileMode(t *testing.T) {
+	// umask가 권한 비트를 가리지 않게 한다.
+	old := syscall.Umask(0)
+	t.Cleanup(func() { syscall.Umask(old) })
+	path := filepath.Join(t.TempDir(), "summary.md")
+	if err := appendFile(path, "x"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("mode = %o, want 600", got)
 	}
 }
 

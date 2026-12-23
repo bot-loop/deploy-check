@@ -40,6 +40,7 @@ type api struct {
 	// createStatus가 0이 아니면 생성이 이 상태로 실패. createApplied면 Job은 생긴다.
 	createStatus  int
 	createApplied bool
+	onCreate      func() // Job 생성 때 응답하기 전에 실행
 
 	created []string
 	deletes []metav1.DeleteOptions
@@ -96,6 +97,9 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&j); err != nil {
 			fail(http.StatusBadRequest, metav1.StatusReasonBadRequest)
 			return
+		}
+		if a.onCreate != nil {
+			a.onCreate()
 		}
 		if a.existing != nil {
 			fail(http.StatusConflict, metav1.StatusReasonAlreadyExists)
@@ -395,6 +399,28 @@ func TestRunnerDeletesAfterCancel(t *testing.T) {
 	wantVerdict(t, res, run.Undecidable, run.Cancelled)
 	if len(a.deletes) != 1 || res.CleanupError != "" {
 		t.Errorf("deletes = %d, cleanup = %q", len(a.deletes), res.CleanupError)
+	}
+}
+
+// 생성 요청의 응답 전에 취소돼도 생긴 Job은 지운다.
+func TestRunnerDeletesAfterCancelDuringCreate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		api    *api
+		reason run.Reason
+	}{
+		"created":              {&api{}, run.Cancelled},
+		"error_but_job_exists": {&api{createStatus: http.StatusInternalServerError, createApplied: true}, run.JobCreate},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			tc.api.onCreate = cancel
+			res := runJob(ctx, t, tc.api.client(t))
+			wantVerdict(t, res, run.Undecidable, tc.reason)
+			if len(tc.api.deletes) != 1 || res.CleanupError != "" {
+				t.Errorf("deletes = %d, cleanup = %q", len(tc.api.deletes), res.CleanupError)
+			}
+		})
 	}
 }
 
