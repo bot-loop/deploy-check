@@ -73,6 +73,9 @@ func (h Handler) Handle(ctx context.Context, t Task) (out Outcome, _ error) {
 	if err := h.check(t); err != nil {
 		return out, err
 	}
+	// 이벤트와 파일 읽기, Job 실행, 관련 PR 계산이 작업의 deadline 하나를 같이 쓴다.
+	ctx, cancel := context.WithDeadline(ctx, t.Deadline)
+	defer cancel()
 	data, err := h.Events.Load(ctx, t.EventRef)
 	if err != nil {
 		return out, fmt.Errorf("이벤트 읽기: %w", err)
@@ -99,15 +102,13 @@ func (h Handler) Handle(ctx context.Context, t Task) (out Outcome, _ error) {
 		plan = append(plan, planned{config: h.config(t, s, version.Target()), digest: version.Digest, service: s})
 	}
 
-	jobCtx, cancel := context.WithDeadline(ctx, t.Deadline)
-	defer cancel()
 	// 관련 PR 계산이 뒤 서비스의 deadline을 쓰지 않게 Job을 모두 실행한 뒤에 한다.
-	defer func() { out.Suspects = h.suspects(jobCtx, plan, out.Results) }()
+	defer func() { out.Suspects = h.suspects(ctx, plan, out.Results) }()
 	for _, p := range plan {
 		var res run.Result
-		if jobCtx.Err() != nil {
+		if ctx.Err() != nil {
 			res = notStarted(p.config)
-		} else if res, err = h.Jobs.Run(jobCtx, p.config); err != nil {
+		} else if res, err = h.Jobs.Run(ctx, p.config); err != nil {
 			return out, fmt.Errorf("서비스 %s: %w", p.config.Service, err)
 		}
 		res.ImageDigest, res.ConfigSHA = p.digest, event.After

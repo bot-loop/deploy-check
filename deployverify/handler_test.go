@@ -287,6 +287,43 @@ func TestHandlerDeadlineKeepsRemaining(t *testing.T) {
 	}
 }
 
+// slowEvents와 slowFiles는 context가 끝날 때까지 응답하지 않는다.
+type slowEvents struct{}
+
+func (slowEvents) Load(ctx context.Context, _ string) ([]byte, error) { return nil, wait(ctx) }
+
+type slowFiles struct{}
+
+func (slowFiles) ReadFile(ctx context.Context, _, _, _ string) ([]byte, error) { return nil, wait(ctx) }
+
+func wait(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestHandlerDeadlineBoundsReads(t *testing.T) {
+	for name, slow := range map[string]func(*Handler){
+		"event": func(h *Handler) { h.Events = slowEvents{} },
+		"file":  func(h *Handler) { h.Files = slowFiles{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSetup(t)
+			slow(&s.handler)
+			s.task.Deadline = time.Now().Add(100 * time.Millisecond)
+			// deadline이 읽기에 닿지 않으면 이 상한까지 기다린다.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			out, err := s.handler.Handle(ctx, s.task)
+			if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+				t.Errorf("err = %v, outer = %v", err, ctx.Err())
+			}
+			if len(s.jobs.configs) != 0 || len(out.Results) != 0 {
+				t.Errorf("jobs = %d, out = %+v", len(s.jobs.configs), out)
+			}
+		})
+	}
+}
+
 type lastPass struct{}
 
 func (lastPass) LastPass(string) (string, error) { return "v1", nil }

@@ -111,6 +111,12 @@ func TestBuildVerdict(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := exampleCopy(t)
 			set(t, dir, "result.json", "verdict", tc.expect)
+			// 알림 대상은 실패한 확인에만 있다.
+			if tc.expect != "fail" {
+				if err := os.Remove(filepath.Join(dir, "suspects.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.expect == "undecidable" {
 				set(t, dir, "result.json", "reason", run.Timeout)
 			}
@@ -171,6 +177,15 @@ func TestBuildRejectsOtherVersion(t *testing.T) {
 				wantError(t, dir, name+".json: ")
 			}
 		})
+	}
+}
+
+// 확인이 실패가 아닌데 있는 suspects.json은 앞 실행의 것이라 보고에 싣지 않는다.
+func TestBuildRejectsSuspectsWithoutFail(t *testing.T) {
+	for _, verdict := range []run.Verdict{run.Pass, run.Undecidable} {
+		dir := exampleCopy(t)
+		set(t, dir, "result.json", "verdict", verdict)
+		wantError(t, dir, "suspects.json: ")
 	}
 }
 

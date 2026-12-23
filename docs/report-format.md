@@ -21,6 +21,7 @@ deploycheck report [--out out] [--require-compare]
 
 - `result.json` 외의 파일이 없으면 그 자리는 `null`. `notes.json`이 있는데 `notes.md`가 없으면 입력 오류
 - 모든 파일의 `schema_version`은 1이고 `service`, `target_version`은 `result.json`과 같아야 함
+- `result.json`의 `verdict`가 `fail`이 아닌데 `suspects.json`이 있으면 입력 오류. 앞 실행이 남긴 파일임
 - 모르는 필드, 다른 `schema_version`, JSON 값 뒤에 붙은 내용은 거부함
 - `handle`의 결과는 서비스마다 `<out>/<service>/`에 있으므로 `--out`에 그 디렉터리를 줌
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -17,19 +18,23 @@ func reportCommand(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	out := fs.String("out", "out", "directory with result.json and the other outputs")
 	requireCompare := fs.Bool("require-compare", false, "a pass without compare.json is undecidable")
-	if err := fs.Parse(args); err != nil {
+	parseErr := fs.Parse(args)
+	if errors.Is(parseErr, flag.ErrHelp) {
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
 		_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", neutralize.Replace(err.Error()))
 		return code
 	}
+	// 이번 실행이 보고를 남기지 못해도 이전 보고가 읽히지 않게 인자를 보기 전에 지운다.
+	if err := removeOutputs(flagValue(fs, args, "out"), reportFile); err != nil {
+		return fail(exitRecord, err)
+	}
+	if parseErr != nil {
+		return exitUsage
+	}
 	if fs.NArg() > 0 {
 		return fail(exitUsage, fmt.Errorf("unexpected argument %q", fs.Arg(0)))
-	}
-	// 이번 실행이 보고를 남기지 못해도 이전 보고가 읽히지 않게 먼저 지운다.
-	if err := run.RemoveFile(*out, reportFile); err != nil {
-		return fail(exitRecord, err)
 	}
 	r, err := deployreport.Build(*out, *requireCompare)
 	if err != nil {
