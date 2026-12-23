@@ -30,9 +30,8 @@ func guardCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	// 오류 문구에 PR이 정한 경로가 섞일 수 있어 CI가 명령으로 읽지 않게 쓴다.
 	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", neutralize.Replace(err.Error()))
+		printError(stderr, err.Error())
 		return code
 	}
 	if fs.NArg() > 0 {
@@ -65,11 +64,11 @@ func guardCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 
 	weakenings := guard.FindWeakenings(changes)
 	for _, c := range changes {
-		_, _ = fmt.Fprintf(stdout, "changed: %s\n", neutralize.Replace(fmt.Sprintf("%q", c.Path)))
+		_, _ = fmt.Fprintf(stdout, "changed: %s\n", neutralize(fmt.Sprintf("%q", c.Path)))
 	}
 	for _, w := range weakenings {
 		line := fmt.Sprintf("weakened: %s %q:%d before=%q after=%q", w.Kind, w.Path, w.Line, w.Before, w.After)
-		_, _ = fmt.Fprintln(stdout, neutralize.Replace(line))
+		_, _ = fmt.Fprintln(stdout, neutralize(line))
 	}
 	approver, approvalErr := guard.CheckApproval(ctx, client, *number, *head)
 	if *summary != "" {

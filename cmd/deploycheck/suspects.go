@@ -58,7 +58,7 @@ func suspectsCommand(ctx context.Context, args []string, getenv func(string) str
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", neutralize.Replace(err.Error()))
+		printError(stderr, err.Error())
 		return code
 	}
 	if fs.NArg() > 0 {
@@ -207,6 +207,6 @@ func printSuspects(stdout, stderr io.Writer, report suspects.Report, err error) 
 		_, _ = fmt.Fprintf(stderr, "deploycheck: #%d의 파일 목록이 상한에 닿아 겹침 없음으로 처리함\n", n)
 	}
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: suspects: %s\n", neutralize.Replace(err.Error()))
+		printError(stderr, "suspects: "+err.Error())
 	}
 }

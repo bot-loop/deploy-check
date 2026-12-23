@@ -20,6 +20,12 @@ const (
 )
 
 func isolatedCommand(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
+	return isolateCommand(ctx, args, getenv, stdout, stderr, isolate.Run)
+}
+
+func isolateCommand(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer,
+	r func(context.Context, isolate.Config) (run.Result, error),
+) int {
 	var c isolate.Config
 	var rec runrecord.Run
 	fs := flag.NewFlagSet("deploycheck isolated", flag.ContinueOnError)
@@ -42,7 +48,7 @@ func isolatedCommand(ctx context.Context, args []string, getenv func(string) str
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %v\n", err)
+		printError(stderr, err.Error())
 		return code
 	}
 	if err := run.RemoveResult(*out); err != nil {
@@ -63,7 +69,7 @@ func isolatedCommand(ctx context.Context, args []string, getenv func(string) str
 	}
 	c.Program, c.Args = program[0], program[1:]
 
-	res, err := isolate.Run(ctx, c)
+	res, err := r(ctx, c)
 	if errors.Is(err, run.ErrInput) {
 		return fail(exitUsage, err)
 	}
@@ -73,7 +79,7 @@ func isolatedCommand(ctx context.Context, args []string, getenv func(string) str
 	res.TargetVersion = rec.TargetVersion
 	printResult(stdout, res)
 	if res.CleanupError != "" {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %s. deploycheck db-sweep으로 지움\n", res.CleanupError)
+		printError(stderr, res.CleanupError+". deploycheck db-sweep으로 지움")
 	}
 	rec.Result = res
 	if err := save(*out, rec); err != nil {

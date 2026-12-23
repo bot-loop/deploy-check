@@ -23,7 +23,7 @@ func reportCommand(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", neutralize.Replace(err.Error()))
+		printError(stderr, err.Error())
 		return code
 	}
 	// 이번 실행이 보고를 남기지 못해도 이전 보고가 읽히지 않게 인자를 보기 전에 지운다.
