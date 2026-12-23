@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bot-loop/deploy-check/isolate"
 	deployreport "github.com/bot-loop/deploy-check/report"
 	"github.com/bot-loop/deploy-check/run"
 	"github.com/bot-loop/deploy-check/suspects"
@@ -17,6 +20,9 @@ import (
 var allOutputs = []string{
 	"compare.json", "notes.json", "notes.md", "report.json", "result.json", "spans.jsonl", "suspects.json",
 }
+
+// runOutputs는 result.json을 새로 쓰는 명령이 시작할 때 지우는 파일이다.
+var runOutputs = []string{"notes.json", "notes.md", "report.json", "result.json", "suspects.json"}
 
 // leftovers는 dir에 이전 실행의 출력을 모두 만든다.
 func leftovers(t *testing.T, dir string) {
@@ -42,7 +48,6 @@ func assertRemoved(t *testing.T, dir string, removed ...string) {
 }
 
 func TestRunArgumentErrorsRemoveOutputs(t *testing.T) {
-	removed := []string{"notes.json", "notes.md", "result.json", "suspects.json"}
 	for name, args := range map[string]func(out string) []string{
 		"unknown_flag_before_out": func(out string) []string { return []string{"--nope", "--out", out} },
 		"bool_flag_before_out":    func(out string) []string { return []string{"--nope", "--result-line", "--out", out} },
@@ -60,9 +65,94 @@ func TestRunArgumentErrorsRemoveOutputs(t *testing.T) {
 			if got := invoke(args(out)...); got.code != exitUsage {
 				t.Errorf("code = %d, stderr = %s", got.code, got.stderr)
 			}
-			assertRemoved(t, out, removed...)
+			assertRemoved(t, out, runOutputs...)
 		})
 	}
+}
+
+// 앞 파일을 지우지 못해도 뒤 파일을 지우고 오류를 모두 돌려준다.
+func TestRemoveOutputsContinuesAfterFailure(t *testing.T) {
+	dir := t.TempDir()
+	leftovers(t, dir)
+	for _, name := range []string{"blocked-1", "blocked-2"} {
+		if err := os.MkdirAll(filepath.Join(dir, name, "keep"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := removeOutputs(dir, "blocked-1", "suspects.json", "blocked-2", "report.json")
+	if err == nil || !strings.Contains(err.Error(), "blocked-1") || !strings.Contains(err.Error(), "blocked-2") {
+		t.Errorf("err = %v", err)
+	}
+	assertRemoved(t, dir, "suspects.json", "report.json")
+}
+
+// 실패한 앞 실행의 출력이 있어도 이번 결과로 바로 report를 만들 수 있다.
+func TestRunCommandsRemovePreviousOutputs(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	requests := 0
+	kubeconfig := jobServer(t, &requests)
+	for name, tc := range map[string]struct {
+		invoke func(out string) call
+		code   int
+	}{
+		"run": {func(out string) call {
+			return invoke(runArgs(fakeHurl(t, passReport, "0", ""), out)...)
+		}, exitPass},
+		"job": {func(out string) call {
+			return invokeJob(append(jobArgs(kubeconfig, out), "--context", "c")...)
+		}, exitUndecidable},
+		"isolated": {func(out string) call {
+			var stdout, stderr bytes.Buffer
+			getenv := func(k string) string { return testEnv[k] }
+			passed := func(context.Context, isolate.Config) (run.Result, error) {
+				return run.Result{
+					SchemaVersion: 1, Service: "pass", Verdict: run.Pass, SuiteDigest: "sha256:0", ExpectedSource: "human",
+				}, nil
+			}
+			code := isolateCommand(context.Background(), isolatedArgs(out, "--", "demo"), getenv, &stdout, &stderr, passed)
+			return call{code, stdout.String(), stderr.String()}
+		}, exitPass},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := t.TempDir()
+			leftovers(t, out)
+			// 이번 실행보다 먼저 만들 수 있는 두 파일은 남는다. 내용이 "{}"라 report와 기록을 막으므로 치운다.
+			for _, kept := range []string{"compare.json", "spans.jsonl"} {
+				if err := os.Remove(filepath.Join(out, kept)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := tc.invoke(out); got.code != tc.code {
+				t.Fatalf("%+v", got)
+			}
+			if result := readResult(t, out); !strings.Contains(result, `"target_version": "v2"`) {
+				t.Errorf("result = %s", result)
+			}
+			for _, stale := range runOutputs {
+				if _, err := os.Stat(filepath.Join(out, stale)); !os.IsNotExist(err) && stale != "result.json" {
+					t.Errorf("%s: stat = %v", stale, err)
+				}
+			}
+			if code, stdout, stderr := runDispatch([]string{"report", "--out", out}); code != tc.code {
+				t.Errorf("report: code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+			}
+		})
+	}
+}
+
+// 한 서비스의 출력을 지우지 못해도 뒤 서비스의 이전 출력을 지운다.
+func TestHandleRemovesRemainingServices(t *testing.T) {
+	out := t.TempDir()
+	demo, orders := filepath.Join(out, "demo"), filepath.Join(out, "orders")
+	if err := os.MkdirAll(filepath.Join(demo, "result.json", "keep"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	leftovers(t, orders)
+	code, _, stderr := runDispatch([]string{"handle", "--rules", "../../targets/testdata/rules.yaml", "--out", out})
+	if code != exitRecord || !strings.Contains(stderr, filepath.Join(demo, "result.json")) {
+		t.Errorf("code = %d, stderr = %q", code, stderr)
+	}
+	assertRemoved(t, orders, runOutputs...)
 }
 
 // 지우지 못하면 인자 오류보다 앞선다.
@@ -183,7 +273,7 @@ func TestHandleArgumentErrorsRemoveOutputs(t *testing.T) {
 			if code, _, stderr := runDispatch(append(append([]string{"handle"}, args...), "--out", out)); code != exitUsage {
 				t.Errorf("code = %d, stderr = %q", code, stderr)
 			}
-			assertRemoved(t, demo, "result.json", "suspects.json")
+			assertRemoved(t, demo, runOutputs...)
 			assertRemoved(t, mine, "spans.jsonl")
 		})
 	}

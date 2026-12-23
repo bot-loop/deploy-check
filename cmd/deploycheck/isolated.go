@@ -51,7 +51,7 @@ func isolateCommand(ctx context.Context, args []string, getenv func(string) stri
 		printError(stderr, err.Error())
 		return code
 	}
-	if err := run.RemoveResult(*out); err != nil {
+	if err := removeRunOutputs(*out); err != nil {
 		return fail(exitRecord, err)
 	}
 	if fs.NArg() > 0 {

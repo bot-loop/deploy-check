@@ -43,7 +43,7 @@ func jobCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if fs.NArg() > 0 {
 		return fail(exitUsage, fmt.Errorf("unexpected argument %q", fs.Arg(0)))
 	}
-	if err := run.RemoveResult(*out); err != nil {
+	if err := removeRunOutputs(*out); err != nil {
 		return fail(exitRecord, err)
 	}
 	if c.Service == "" || c.TargetVersion == "" || c.Image == "" || c.Target == "" {

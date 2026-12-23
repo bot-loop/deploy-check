@@ -140,7 +140,7 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
 - 통과한 파일에서 실행된 요청 수가 파일에 적힌 수(`declared_requests`)와 다르면 판정 불가(`entries_missing`)
 - 결과에 `suite_digest`(`meta.yaml`과 `.hurl`의 이름·내용 해시)와 `expected_source`를 남김
 - Hurl에는 `PATH`, `TMPDIR`, 빈 `HOME`과 `XDG_CONFIG_HOME`만 넘김. 프록시 변수를 넘기지 않아 대상에 직접 연결함
-- 결과는 `<out>/result.json`(권한 0600)과 표준 출력에 남김. 시작할 때 이전 `result.json`, `suspects.json`, `notes.json`, `notes.md`를 지움. 인자 오류로 끝나도 지움(`-h` 제외)
+- 결과는 `<out>/result.json`(권한 0600)과 표준 출력에 남김. 시작할 때 이전 `result.json`, `suspects.json`, `notes.json`, `notes.md`, `report.json`을 지움. 인자 오류로 끝나도 지움(`-h` 제외). `compare.json`은 `run`보다 먼저 만들 수 있어 둠
 - span을 남기지 못하면 `result.json`도 남기지 않고 종료 코드 4. 판정은 저장 전에 표준 출력에 나오므로 호출한 쪽은 종료 코드로 판단함
 - 상태나 버전 단언이 틀리면 Hurl이 그 요청의 나머지 단언을 평가하지 않아 실패 목록에 뒤 단언이 없을 수 있음
 - 판정 불가의 이유는 `reason`에 코드로, Hurl 표준 오류의 마지막 2KiB는 `detail`에 남김. 응답 값이 섞일 수 있음
@@ -173,6 +173,7 @@ deploycheck job --service <이름> --version <버전> --image <이미지> --targ
 - 통과 결과에 `version_checked`가 없으면 `job_result`
 - 수집이 끝나거나 취소되거나 실패하면 Job과 Pod을 지움. 삭제에 실패하면 판정은 그대로 두고 `cleanup_error`를 남기며 600초 뒤 TTL이 지움
 - 판정 불가 이유: `job_create`, `job_api`, `job_timeout`, `job_pod`, `job_result`, `version_mismatch`, `cancelled`
+- 시작할 때 지우는 이전 출력은 `run`과 같음. 플래그 해석 오류나 남는 인자로 끝나면 지우지 않음
 - 종료 코드는 `run`과 같음
 
 ## 설정 저장소 push 처리
@@ -184,7 +185,7 @@ GITHUB_TOKEN=<읽기 토큰> deploycheck handle --task task.json --event push.js
 
 - 기록해 둔 `task.v1`과 push 이벤트를 재생함. 네트워크 포트를 열지 않음. API 주소는 `GITHUB_API_URL`, 없으면 `https://api.github.com`
 - 버전이 바뀐 서비스마다 `job`과 같은 Job을 규칙 파일 순서로 하나씩 실행함. 실행 id는 `task_id`, 서비스, 버전에서 만들어 같은 작업의 재시도는 같은 Job을 이어서 기다림
-- 결과는 `<out>/<service>/result.json`과 `spans.jsonl`. 규칙의 모든 서비스에서 이전 `result.json`, `suspects.json`을 먼저 지움. 인자 오류로 끝나도 지우고(`-h` 제외), 규칙 파일을 읽지 못하면 `<out>` 아래에서 `spans.jsonl`이 있는 디렉터리를 대상으로 함
+- 결과는 `<out>/<service>/result.json`과 `spans.jsonl`. 규칙의 모든 서비스에서 `run`과 같은 이전 출력을 먼저 지움. 한 서비스에서 실패해도 나머지를 지우고 종료 코드 4. 인자 오류로 끝나도 지우고(`-h` 제외), 규칙 파일을 읽지 못하면 `<out>` 아래에서 `spans.jsonl`이 있는 디렉터리를 대상으로 함
 - `task.v1`의 `deadline`은 이벤트·파일 읽기에도 적용함. 읽는 중에 지나면 Job을 만들지 않고 결과 없이 종료 코드 3
 - 읽기를 마친 뒤 `deadline`이 지나 시작하지 못한 서비스는 판정 불가(`cancelled`)
 - 모든 서비스의 버전을 읽은 뒤에 Job을 만듦. 하나라도 읽기나 추출에 실패하면 Job을 만들지 않음
@@ -234,6 +235,7 @@ deploycheck db-sweep [--older-than 1h] [--dry-run]
 - `--timeout`은 30분 이하. 판정 불가 이유: `db_create`, `target_start`, `target_exit`과 `run`의 이유
 - DB 삭제에 실패하면 판정은 그대로 두고 `cleanup_error`에 DB 이름을 남김. `db-sweep`으로 지움
 - `db-sweep`은 1시간 이상 지난 실행 DB만 지우고 세션이 있는 DB는 `in_use`로 남김(`FORCE` 미사용). 종료 코드는 성공 0(`in_use` 포함), 인자 오류 2, 접속·삭제 실패 4
+- 시작할 때 지우는 이전 출력은 `run`과 같음. 플래그 해석 오류로 끝나면 지우지 않음
 - 남은 실행 DB가 50개 이상이면 새로 만들지 않음
 
 템플릿 준비(superuser로 한 번). 비밀번호와 `pg_hba.conf`는 환경에 맞게 설정함
@@ -534,7 +536,7 @@ deploycheck summarize --notes out/notes.json --response <응답 JSON> \
 - `deploycheck notes`: GitHub의 `gfm` 렌더러에서 이스케이프한 멘션, URL, HTML은 글자로 남음. 제목의 `#12`, `GH-12`, `owner/repo#1`, 커밋 SHA(`owner/repo@<SHA>` 포함)는 백슬래시를 붙여도 이슈나 커밋 링크가 됨. PR 제목의 서식 문자(U+202E 등)는 거르지 않음. 메신저 화면에서 보이는 모양과 폭 없는 공백이 모든 화면에서 멘션을 막는지는 확인하지 않음
 - `deploycheck summarize`: 문장 검사, 요청 크기 제한, 저장 실패는 녹화 응답과 가짜 모델 단위 테스트로 확인함. 실행 파일은 이 저장소의 PR 3개 범위에서 `notes`, 요청 파일, 손으로 쓴 응답 검사를 이어 실행함. 실제 모델은 부르지 않았고 형식을 지키는 비율, 지워지는 문장의 비율, 문장 내용의 정확성은 확인하지 않음. 런타임 워커가 모델 키 외의 토큰을 갖지 않는지는 `bot-runtime`에서 확인해야 함
 - `deploycheck summarize`: PR 제목만으로 256KiB를 넘는 범위는 요청을 만들지 못하고 종료 코드 2. 실제 범위에서는 겪지 않음
-- 이전 출력 삭제: 인자 오류와 실패 뒤 통과의 경우를 단위 테스트(가짜 Hurl)로 확인함. `job`, `isolated`, `compare`, `suspects`, `notes`의 인자 오류 처리는 바꾸지 않아 플래그 해석 오류면 이전 출력이 남음
+- 이전 출력 삭제: 인자 오류와 실패 뒤 재실행의 경우를 단위 테스트(가짜 Hurl, 가짜 Kubernetes API 서버, `isolated`는 가짜 실행기)로 확인함. `job`, `isolated`, `compare`, `suspects`, `notes`의 인자 오류 처리는 바꾸지 않아 플래그 해석 오류면 이전 출력이 남음
 - `deploycheck report`: 판정 합치기와 입력 거부는 단위 테스트로 확인함. 태그 `hurl` 테스트 `TestHurlExampleShape`가 Hurl 8.1.0, 데모 서비스 셋, 가짜 GitHub API로 만든 보고와 예시 JSON의 키와 타입을 대조함. 로그를 비교한 보고와 판정 불가 보고의 모양은 예시에 없음. 다음 단계 저장소가 이 형식을 읽는지는 읽는 쪽 코드가 없어 확인하지 않음
 - 상한 검사(#42): 요약 900KiB, 노트 링크 2,048바이트, 주문 수량 10,000, 생성 오류 뒤 Job 삭제는 단위 테스트로만 확인함. 실제 Actions 요약 표시와 실제 API 서버의 생성 시간 초과는 확인하지 않음. 생성 요청이 조회 뒤에 늦게 처리되면 Job이 남고 `activeDeadlineSeconds`와 TTL이 정리함
 - 승격 제안(`proposal.json`)은 형식만 [v0.2 계약](docs/design/v0.2.md)에 있고 만드는 코드가 없음(#15)

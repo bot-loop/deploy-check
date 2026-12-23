@@ -50,6 +50,12 @@ func removeOutputs(dir string, names ...string) error {
 	return errors.Join(errs...)
 }
 
+// removeRunOutputs는 result.json과 그것에서 만든 이전 출력을 지운다. result.json을 새로 쓰는 명령이 부른다.
+// compare.json은 result.json 없이도 만들어 이번 확인보다 먼저 있을 수 있어 둔다.
+func removeRunOutputs(dir string) error {
+	return errors.Join(run.RemoveResult(dir), removeOutputs(dir, suspectsFile, notesFile, markdownFile, reportFile))
+}
+
 // serviceDirs는 handle이 결과를 남기는 <out>/<service> 목록이다.
 // 규칙 파일을 읽지 못하면 서비스 이름을 몰라, spans.jsonl이 있는 하위 디렉터리를 고른다.
 func serviceDirs(out string, rules targets.Rules, rulesErr error) ([]string, error) {

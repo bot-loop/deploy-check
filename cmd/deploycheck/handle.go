@@ -49,10 +49,13 @@ func handleCommand(ctx context.Context, args []string, getenv func(string) strin
 	if err != nil {
 		return fail(exitRecord, err)
 	}
+	// 한 서비스를 지우지 못해도 나머지 서비스의 이전 결과는 지운다.
+	var removeErrs []error
 	for _, dir := range dirs {
-		if err := removeOutputs(dir, "result.json", suspectsFile); err != nil {
-			return fail(exitRecord, err)
-		}
+		removeErrs = append(removeErrs, removeRunOutputs(dir))
+	}
+	if err := errors.Join(removeErrs...); err != nil {
+		return fail(exitRecord, err)
 	}
 	if parseErr != nil {
 		return exitUsage
