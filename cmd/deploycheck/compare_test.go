@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/bot-loop/deploy-check/compare"
+	"github.com/bot-loop/deploy-check/run"
 )
 
 func compareServer(t *testing.T, sent *atomic.Int64, body string) string {
@@ -339,5 +340,19 @@ func TestCompareCommandLogUsage(t *testing.T) {
 	}
 	if sent.Load() != 0 {
 		t.Fatalf("보낸 요청 = %d", sent.Load())
+	}
+}
+
+func TestComparePrintCause(t *testing.T) {
+	var out strings.Builder
+	printReport(&out, compare.Report{
+		Verdict: run.Undecidable, Reason: run.RequestError,
+		Requests: []compare.RequestResult{{
+			Name: "a", Method: "GET", Path: "/a",
+			Verdict: run.Undecidable, Reason: run.RequestError, Cause: "connection_refused",
+		}},
+	})
+	if !strings.Contains(out.String(), "differences 0)\n  cause: connection_refused\n") {
+		t.Fatalf("output = %q", out.String())
 	}
 }

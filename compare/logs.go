@@ -21,6 +21,7 @@ const (
 	maxSettle   = time.Minute
 	maxLogBytes = 64 << 20
 	maxLogKinds = 1000
+	markTail    = 4 << 10 // 시작 위치 앞의 내용이 그대로인지 볼 바이트 수
 )
 
 // 종류는 보고와 화면에 그대로 싣기 때문에 글자와 길이를 제한한다.
@@ -51,8 +52,14 @@ type LogCounts struct {
 	Candidate int `json:"candidate"`
 }
 
-// logMarks는 요청을 보내기 전의 primary, secondary, candidate 로그 파일이다.
-type logMarks [3]fs.FileInfo
+// logMark는 요청을 보내기 전의 로그 파일과 그 끝부분이다.
+type logMark struct {
+	info fs.FileInfo
+	tail []byte
+}
+
+// logMarks는 primary, secondary, candidate 순서다.
+type logMarks [3]logMark
 
 func (c LogConfig) paths() [3]string { return [3]string{c.Primary, c.Secondary, c.Candidate} }
 
@@ -114,16 +121,18 @@ func markLogs(c LogConfig) (logMarks, error) {
 		if err != nil {
 			return marks, err
 		}
-		if err := f.Close(); err != nil {
+		tail := make([]byte, min(info.Size(), markTail))
+		_, err = f.ReadAt(tail, info.Size()-int64(len(tail)))
+		if err := errors.Join(err, f.Close()); err != nil {
 			return marks, err
 		}
-		marks[i] = info
+		marks[i] = logMark{info, tail}
 	}
 	return marks, nil
 }
 
 // readAdded는 mark 뒤에 늘어난 바이트를 읽는다. 읽지 못하면 이유를 돌려준다.
-func readAdded(path string, mark fs.FileInfo) (_ []byte, reason run.Reason) {
+func readAdded(path string, mark logMark) (_ []byte, reason run.Reason) {
 	f, info, err := openLog(path)
 	if err != nil {
 		return nil, run.LogUnreadable
@@ -133,22 +142,27 @@ func readAdded(path string, mark fs.FileInfo) (_ []byte, reason run.Reason) {
 			reason = run.LogUnreadable
 		}
 	}()
-	added := info.Size() - mark.Size()
+	added := info.Size() - mark.info.Size()
 	switch {
 	// 다른 파일로 바뀌면 더 커도 이전 위치가 뜻이 없다.
-	case added < 0 || !os.SameFile(mark, info):
+	case added < 0 || !os.SameFile(mark.info, info):
 		return nil, run.LogRotated
 	case added > maxLogBytes:
 		return nil, run.LogLimit
 	}
-	data := make([]byte, added)
+	tail := int64(len(mark.tail))
+	data := make([]byte, tail+added)
 	// 크기를 본 뒤에 잘리면 끝까지 읽지 못한다.
-	if _, err := f.ReadAt(data, mark.Size()); errors.Is(err, io.EOF) {
+	if _, err := f.ReadAt(data, mark.info.Size()-tail); errors.Is(err, io.EOF) {
 		return nil, run.LogRotated
 	} else if err != nil {
 		return nil, run.LogUnreadable
 	}
-	return data, ""
+	// 같은 파일을 비우고 시작 위치보다 크게 다시 쓰면 크기로는 알 수 없다.
+	if !bytes.Equal(data[:tail], mark.tail) {
+		return nil, run.LogRotated
+	}
+	return data[tail:], ""
 }
 
 // kindsOf는 줄바꿈으로 끝난 줄의 종류와 종류를 읽지 못한 줄 수를 센다.

@@ -121,6 +121,9 @@ func printReport(w io.Writer, report compare.Report) {
 	for _, r := range report.Requests {
 		_, _ = fmt.Fprintf(w, "%s (%s %s): %s%s (compared %d, noise %d, differences %d)\n",
 			r.Name, r.Method, r.Path, r.Verdict, reasonSuffix(r.Reason), r.Compared, len(r.Noise), len(r.Differences))
+		if r.Cause != "" {
+			_, _ = fmt.Fprintf(w, "  cause: %s\n", r.Cause)
+		}
 		for _, d := range r.Differences {
 			printQuoted(w, "  ", fmt.Sprintf("%s %s (%d/%d)", d.Field, d.Part, d.Seen, report.Repeat))
 			printQuoted(w, "    ", "primary: "+d.Primary)

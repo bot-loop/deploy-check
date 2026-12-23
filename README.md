@@ -255,7 +255,7 @@ go build -o "${TMPDIR:-/tmp}/deploycheck" ./cmd/deploycheck
   [--repeat 3] [--timeout 5m] [--allow-writes] [--out out]
 ```
 
-- `primary`와 `secondary`는 기존 버전 둘, `candidate`는 새 버전. 세 주소의 호스트와 포트는 서로 달라야 함
+- `primary`와 `secondary`는 기존 버전 둘, `candidate`는 새 버전. 세 주소의 호스트와 포트는 서로 달라야 함. `localhost`, `127.0.0.1`, `::1`은 같은 호스트로 보고 포트 앞의 0은 무시함
 - 요청마다 primary → candidate → secondary 순서로 `--repeat`번(1~10) 보냄
 - 응답을 `status`, `content-type`, `body:<JSON Pointer>`로 나누고 타입과 값을 따로 비교함. JSON이 아닌 본문은 `body` 하나이고 값은 SHA-256
 - 기존 둘이 한 번이라도 다른 부분은 잡음. 기존 둘이 같고 새 버전만 다르면 차이(실패). 새 버전이 더한 필드도 차이
@@ -283,14 +283,17 @@ requests:
 
 | 순서 | 조건 | 요청의 판정 |
 |---|---|---|
-| 1 | 연결 실패, 시간 초과, 본문 읽기 실패 | `undecidable`(`request_error`, 전체 상한은 `timeout`, 취소는 `cancelled`) |
+| 1 | 세 대상 가운데 하나라도 연결 실패, 시간 초과, 본문 읽기 실패 | `undecidable`(`request_error`, 전체 상한은 `timeout`, 취소는 `cancelled`) |
 | 2 | 응답이나 사실의 상한 초과 | `undecidable`(`response_limit`) |
 | 3 | `status`가 잡음 | `undecidable`(`baseline_unstable`) |
 | 4 | 차이가 있음 | `fail` |
-| 5 | JSON 본문이 있는데 잡음 없는 본문 사실이 0개 | `undecidable`(`no_comparable`) |
+| 5 | 본문이 있는데 잡음 없는 본문 사실이 0개 | `undecidable`(`no_comparable`) |
 | 6 | 그 밖 | `pass` |
 
-- `<out>/compare.json`(권한 0600)에 요청별 잡음 필드와 차이(필드, 타입·값, 세 값, 나온 횟수)를 씀. 값은 200자까지
+- `<out>/compare.json`(권한 0600)에 요청별 잡음 필드와 차이(필드, 타입·값, 세 값, 나온 횟수)를 씀. 필드 이름과 값은 200자까지
+- 상한을 먼저 넘긴 대상이 있어도 그 차례의 나머지 대상에 보냄. 연결 실패가 있으면 `request_error`
+- `request_error`에는 `cause`를 붙임: `connection_refused`, `dns`, `tls`, `timeout`(요청 하나의 30초 상한), `body_read`, `other`. 오류 문구와 어느 대상인지는 싣지 않음
+- JSON이 아닌 본문(HTML의 시각, 요청 id 등)이 요청마다 바뀌면 `no_comparable`이 됨
 - 종료 코드는 `run`과 같음(0 통과, 1 실패, 2 인자·요청 파일 오류, 3 판정 불가, 4 저장 실패)
 
 ### 빠진 로그 종류
@@ -310,8 +313,9 @@ deploycheck compare ... --primary-log <파일> --secondary-log <파일> --candid
 | 한쪽만 있음 | | 무관 | `noise` |
 
 - 세 파일은 함께 줌. 일부만 주거나 같은 파일을 두 번 주면 종료 코드 2
-- 판정 불가: `log_unreadable`(열거나 읽지 못함. 시작할 때면 요청을 보내지 않음), `log_rotated`(파일이 줄었거나 다른 파일로 바뀜), `log_empty`(한 파일이라도 종류가 0개), `log_limit`(늘어난 양이 64MiB 초과, 종류가 1,000개 초과), `timeout`, `cancelled`
+- 판정 불가: `log_unreadable`(열거나 읽지 못함. 시작할 때면 요청을 보내지 않음), `log_rotated`(파일이 줄었거나 다른 파일로 바뀜, 시작 위치 앞 4KiB가 달라짐), `log_empty`(한 파일이라도 종류가 0개), `log_limit`(늘어난 양이 64MiB 초과, 종류가 1,000개 초과), `timeout`, `cancelled`
 - 전체 판정은 응답과 로그를 합침. 하나라도 실패면 실패
+- 한계: 파일을 비우고 다시 쓰는 교체(copytruncate)는 시작 위치 앞 4KiB로 알아냄. 시작할 때 빈 파일이었거나 다시 쓴 내용의 그 구간이 바이트까지 같으면 알아내지 못하고, 교체 전에 쓰인 줄은 빠짐
 - 파일만 읽음. 클러스터에서는 로그 수집기가 버전별로 나눠 둔 파일을 씀
 
 ## 보고 모음
@@ -512,8 +516,8 @@ deploycheck summarize --notes out/notes.json --response <응답 JSON> \
 - `rundb`, `demo/pgstore`: 태그 `integration` 테스트가 `postgres:18.7` 컨테이너(trust 인증, `127.0.0.1`)로 확인함. `DEPLOYCHECK_PG_IMAGE`로 이미지를 바꿈. 관리형 Postgres의 역할 구성, 비밀번호 인증, TLS 접속, 큰 템플릿의 복제 시간은 확인하지 않음
 - `deploycheck isolated`, `db-sweep`: 종료 순서와 실패 처리는 가짜 대상 프로그램과 가짜 Hurl로 확인함. 실제 Hurl과 Postgres는 `TestHurlIsolation`([측정](docs/measurements/db-isolation.md))으로 확인함. 실행 계정은 이름을 알면 다른 실행의 DB에도 접속할 수 있어 악의적인 대상을 가두는 경계가 아님
 - `deploycheck handle`: 규칙, 추출, 처리기는 단위 테스트로, 명령은 가짜 GitHub·Kubernetes API 서버로 확인함. 실제 GitHub에는 파일 읽기(`version_unchanged`, `removed`, 읽지 못하는 저장소의 거부)만 확인함. 실제 설정 저장소 push에서 Job까지의 연결, 런타임이 보내는 `task.v1`의 모양, 커밋 2048개를 넘는 실제 이벤트는 확인하지 않음(bot-runtime#38)
-- `deploycheck compare`: `httptest` 서버 셋으로 잡음·차이 구분과 상태·필드 돌연변이 14개의 실패, `delay-time`의 통과를 확인함. 실행 파일은 데모 서비스 셋(`field-items`)에 실행해 `/total` 누락을 확인함
-- `deploycheck compare`: 실제 서비스에서 반복 3회가 잡음을 모두 찾는지, 순서가 매번 다른 배열, 세 버전이 DB를 함께 쓸 때의 쓰기 영향, TLS 대상은 확인하지 않음. 이름과 IP처럼 표기가 다른 같은 서버는 주소 검사가 알아내지 못함. 버전 확인(`version_mismatch`)은 하지 않음
+- `deploycheck compare`: `httptest` 서버 셋으로 잡음·차이 구분과 상태·필드 돌연변이 14개의 실패, `delay-time`의 통과를 확인함. `request_error`의 원인 가운데 30초 상한과 상대가 보낸 TLS 경고는 오류 값으로만 확인함. 실행 파일은 데모 서비스 셋(`field-items`)에 실행해 `/total` 누락을 확인함
+- `deploycheck compare`: 실제 서비스에서 반복 3회가 잡음을 모두 찾는지, 순서가 매번 다른 배열, 세 버전이 DB를 함께 쓸 때의 쓰기 영향, TLS 대상은 확인하지 않음. `localhost`, `127.0.0.1`, `::1` 외에 이름과 IP처럼 표기가 다른 같은 서버(`0.0.0.0`, `127.0.0.2`, 호스트 이름의 별칭 포함)는 주소 검사가 알아내지 못함. 버전 확인(`version_mismatch`)은 하지 않음
 - 로그 종류 비교: `httptest`로 감싼 데모 서비스 셋에서 로그 5종을 하나씩 빼면 그 종류가 `missing`이고 같은 버전 셋은 차이 0건임을 확인함. 실행 파일 확인은 데모 서비스 셋(`DEMO_DROP_LOG=order_created`)에서 함
 - 로그 종류 비교: 실제 로그 수집기가 나눈 파일, `--log-settle`보다 늦게 쓰는 비동기 로그는 확인하지 않음. 비교 요청 외의 트래픽이나 주기 로그가 기존 둘에만 찍히면 `missing`이 됨. 새 버전에 보낸 요청이 연결 실패나 30초 상한으로 끝나 그 로그가 없어도 `missing`이 되고 전체 판정은 실패
 - `deploycheck suspects`의 대상: GitHub 로그인과 메신저 계정의 연결은 없음

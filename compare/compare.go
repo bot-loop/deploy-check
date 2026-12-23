@@ -72,12 +72,16 @@ func (c Config) check() ([3]string, error) {
 	return targets, nil
 }
 
-// hostPort는 표기만 다른 같은 주소를 한 값으로 만든다. 이름과 IP가 같은 서버인지는 알 수 없다.
+// hostPort는 표기만 다른 같은 주소를 한 값으로 만든다.
+// localhost, 127.0.0.1, ::1은 같게 보고, 그 밖의 이름과 IP가 같은 서버인지는 알 수 없다.
 func hostPort(target string) string {
 	u, _ := url.Parse(target) // ParseTarget이 돌려준 값
 	host, port := strings.TrimSuffix(strings.ToLower(u.Hostname()), "."), u.Port()
 	if ip, err := netip.ParseAddr(host); err == nil {
 		host = ip.Unmap().String()
+	}
+	if host == "127.0.0.1" || host == "::1" {
+		host = "localhost"
 	}
 	if port == "" {
 		port = "80"
@@ -85,6 +89,7 @@ func hostPort(target string) string {
 			port = "443"
 		}
 	}
+	port = strings.TrimLeft(port, "0") // 01001과 1001은 같은 포트다.
 	return net.JoinHostPort(host, port)
 }
 
@@ -127,10 +132,20 @@ func Run(ctx context.Context, c Config) (Report, error) {
 		var failed error
 		for i := 0; i < c.Repeat && failed == nil; i++ {
 			var got [3]facts
+			var limit error
 			for j, target := range targets {
-				if got[j], failed = send(runCtx, client, target, req); failed != nil {
+				var err error
+				got[j], err = send(runCtx, client, target, req)
+				// 연결 실패가 상한 초과보다 앞선 판정이라 상한을 넘겨도 나머지 대상에 보낸다.
+				if errors.Is(err, errResponseLimit) {
+					limit = err
+				} else if err != nil {
+					failed = err
 					break
 				}
+			}
+			if failed == nil {
+				failed = limit
 			}
 			if failed == nil {
 				t.add(got[0], got[2], got[1])
@@ -147,6 +162,9 @@ func Run(ctx context.Context, c Config) (Report, error) {
 			if reason := interrupted(ctx, runCtx); reason != "" {
 				res.Reason = reason
 			}
+		}
+		if res.Reason == run.RequestError {
+			res.Cause = causeOf(failed)
 		}
 		report.Requests = append(report.Requests, res)
 	}
@@ -201,7 +219,7 @@ func judge(failed error, t *tally, s summary) (run.Verdict, run.Reason) {
 		return run.Undecidable, run.BaselineNoisy
 	case len(s.differences) > 0:
 		return run.Fail, ""
-	case s.jsonBody && s.bodyCompared == 0:
+	case s.hasBody && s.bodyCompared == 0:
 		return run.Undecidable, run.NoComparable
 	}
 	return run.Pass, ""
@@ -232,7 +250,7 @@ func send(ctx context.Context, client *http.Client, target string, r Request) (_
 	defer func() { err = errors.Join(err, res.Body.Close()) }()
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxBody+1))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errBodyRead, err)
 	}
 	if len(data) > maxBody {
 		return nil, errResponseLimit

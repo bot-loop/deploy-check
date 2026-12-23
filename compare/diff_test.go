@@ -120,3 +120,16 @@ func TestDiffClip(t *testing.T) {
 		t.Fatalf("difference = %+v", d)
 	}
 }
+
+func TestDiffClipFieldName(t *testing.T) {
+	name := strings.Repeat("가", maxReportValue)
+	one, two := `{"`+name+`":1,"`+name+`n":1}`, `{"`+name+`":1,"`+name+`n":2}`
+	want := clip("body:/" + name)
+	s := compareOnce(t, one, one, `{"`+name+`":2,"`+name+`n":1}`)
+	if len(s.differences) != 1 || s.differences[0].Field != want {
+		t.Fatalf("differences = %+v", s.differences)
+	}
+	if s = compareOnce(t, one, two, one); len(s.noise) != 1 || s.noise[0] != want+" value" {
+		t.Fatalf("noise = %q", s.noise)
+	}
+}

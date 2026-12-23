@@ -33,8 +33,9 @@ type RequestResult struct {
 	Path        string       `json:"path"`
 	Verdict     run.Verdict  `json:"verdict"`
 	Reason      run.Reason   `json:"reason,omitempty"`
-	Compared    int          `json:"compared"` // 잡음이 아닌 사실의 수
-	Noise       []string     `json:"noise"`    // "body:/now value"
+	Cause       string       `json:"cause,omitempty"` // request_error의 원인
+	Compared    int          `json:"compared"`        // 잡음이 아닌 사실의 수
+	Noise       []string     `json:"noise"`           // "body:/now value"
 	Differences []Difference `json:"differences"`
 }
 
@@ -48,7 +49,7 @@ type Difference struct {
 	Candidate string `json:"candidate"`
 }
 
-// clip은 보고에 싣는 값을 maxReportValue 글자로 자른다.
+// clip은 보고에 싣는 필드 이름과 값을 maxReportValue 글자로 자른다.
 func clip(s string) string {
 	n := 0
 	for i := range s {
