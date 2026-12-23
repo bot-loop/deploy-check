@@ -442,7 +442,7 @@ GITHUB_TOKEN=<읽기 토큰> deploycheck suspects --result out/result.json --rep
 | 이유 | 조건 |
 |---|---|
 | `no_previous_pass` | 이전 통과가 없거나 `spans.jsonl`을 읽지 못함 |
-| `ref_invalid` | `from`이나 `to`가 커밋·태그 이름이 아님(`handle`의 다이제스트 버전). `suspects` 명령의 인자와 결과 값은 종료 코드 2 |
+| `ref_invalid` | `from`이나 `to`가 커밋·태그 이름이 아님(`handle`의 다이제스트 버전). `suspects` 명령의 `--from`, `--to`, 결과의 `target_version`이면 종료 코드 2, `spans.jsonl`에서 찾은 이전 통과 버전이면 `suspects.json`에 남기고 종료 코드 3 |
 | `range_not_ahead` | `to`가 `from`보다 뒤이거나 갈라짐. 같으면 빈 목록 |
 | `range_limit` | 커밋 500개 초과 |
 | `github_api` | API 오류, 응답 잘림, 요청 제한. 일부만 읽은 목록은 내지 않음 |
