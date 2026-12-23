@@ -199,6 +199,34 @@ func TestBuildRejectsUnknownField(t *testing.T) {
 	}
 }
 
+// 설계 문서의 compare.json 호환 규칙을 읽는 쪽 동작과 함께 확인한다.
+func TestCompareCompatibilityMatchesDesign(t *testing.T) {
+	const rule = "결과 파일은 만든 것과 같은 버전이나 더 새 버전의 `report`로 읽음. 더 새 버전은 이전 파일의 없는 필드를 빈 값으로 둠. " +
+		"이전 버전은 모르는 필드(예: `requests[].cause`)가 든 파일을 종료 코드 2로 거부하고, 생략돼 든 것이 없으면 읽음"
+	if !strings.Contains(string(readFile(t, "../docs/design/v0.2.md")), rule) {
+		t.Errorf("docs/design/v0.2.md에 compare.json 호환 규칙이 없음")
+	}
+
+	dir := exampleCopy(t)
+	// 예시에는 cause가 없다. 필드가 생기기 전의 파일과 같은 모양이다.
+	if _, err := report.Build(dir, true); err != nil {
+		t.Fatalf("cause 없는 compare.json: %v", err)
+	}
+	// 읽는 쪽이 모르는 요청 필드는 이전 버전이 cause를 만난 경우와 같다.
+	path := filepath.Join(dir, "compare.json")
+	var doc map[string]any
+	if err := json.Unmarshal(readFile(t, path), &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["requests"].([]any)[0].(map[string]any)["added"] = true
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, data)
+	wantError(t, dir, `unknown field "added"`)
+}
+
 func TestBuildRejectsInput(t *testing.T) {
 	for _, name := range []string{"result.json", "compare.json", "suspects.json", "notes.json"} {
 		t.Run("schema_version/"+name, func(t *testing.T) {

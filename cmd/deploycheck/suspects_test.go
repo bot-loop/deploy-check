@@ -182,6 +182,53 @@ func TestSuspectsCommandUndecidable(t *testing.T) {
 	}
 }
 
+// 설계 문서 「#12 오류」 표의 종료 코드를 명령이 실제로 낸 값과 맞춘다.
+func TestSuspectsRefInvalidExitCodeMatchesDesign(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/design/v0.2.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for name, tc := range map[string]struct {
+		history bool // 이전 통과 버전을 spans.jsonl에서 찾음
+		code    int
+		row     string
+	}{
+		"argument": {false, exitUsage, "| `suspects` 명령의 `--from`, `--to`, 결과의 `target_version`이 커밋·태그 이름이 아님 | " +
+			"`suspects.json`을 남기지 않고 종료 코드 %d |"},
+		"history": {true, exitUndecidable, "| `spans.jsonl`에서 찾은 이전 통과 버전이 커밋·태그 이름이 아님(다이제스트 등) | " +
+			"`suspects.json`에 `ref_invalid`, 종료 코드 %d |"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newSuspectsEnv(t)
+			args := []string{"--from", digest}
+			if tc.history {
+				spans := filepath.Join(e.dir, "digest.jsonl")
+				line := `{"bot.deploy_check.service":"demo","bot.deploy_check.verdict":"pass","bot.deploy_check.kind":"expect",` +
+					`"bot.deploy_check.target_version":"` + digest + `"}`
+				if err := os.WriteFile(spans, []byte(line+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args = []string{"--spans", spans}
+			}
+			got := e.invoke(args...)
+			if got.code != tc.code || e.requests != 0 {
+				t.Fatalf("got = %+v, requests = %d", got, e.requests)
+			}
+			if tc.history {
+				if r := e.report(t); r.Reason != run.RefInvalid || r.From != digest {
+					t.Errorf("report = %+v", r)
+				}
+			} else if _, err := os.Stat(filepath.Join(e.out, suspectsFile)); !os.IsNotExist(err) {
+				t.Errorf("suspects.json: %v", err)
+			}
+			if row := fmt.Sprintf(tc.row, got.code); !strings.Contains(string(doc), row) {
+				t.Errorf("docs/design/v0.2.md에 행이 없음: %s", row)
+			}
+		})
+	}
+}
+
 func TestSuspectsCommandInputErrors(t *testing.T) {
 	passed := filepath.Join(t.TempDir(), "passed.json")
 	body := `{"schema_version":1,"service":"demo","target_version":"v2","verdict":"pass"}`
