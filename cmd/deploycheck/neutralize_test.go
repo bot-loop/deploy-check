@@ -13,9 +13,14 @@ import (
 	"testing"
 	"unicode"
 
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/bot-loop/deploy-check/deployverify"
 	"github.com/bot-loop/deploy-check/isolate"
 	"github.com/bot-loop/deploy-check/run"
+	"github.com/bot-loop/deploy-check/runid"
 	"github.com/bot-loop/deploy-check/suspects"
 )
 
@@ -23,15 +28,15 @@ import (
 const commandText = "x ##[error]a\n::error::b"
 
 // checkNeutralized는 러너처럼 줄을 나눠 명령으로 읽힐 줄이 없는지, 두 문구가 바뀐 채 남았는지 본다.
-func checkNeutralized(t *testing.T, stderr string) {
+func checkNeutralized(t *testing.T, output string) {
 	t.Helper()
-	for _, line := range regexp.MustCompile(`\r\n|\r|\n`).Split(stderr, -1) {
+	for _, line := range regexp.MustCompile(`\r\n|\r|\n`).Split(output, -1) {
 		if strings.Contains(line, "##[") || strings.HasPrefix(strings.TrimLeftFunc(line, unicode.IsSpace), "::") {
-			t.Errorf("명령으로 읽히는 줄 %q\nstderr = %q", line, stderr)
+			t.Errorf("명령으로 읽히는 줄 %q\n출력 = %q", line, output)
 		}
 	}
-	if !strings.Contains(stderr, "x ## [error]a\n: :error::b") {
-		t.Errorf("오류 문구가 없음: stderr = %q", stderr)
+	if !strings.Contains(output, "x ## [error]a\n: :error::b") {
+		t.Errorf("바뀐 문구가 없음: 출력 = %q", output)
 	}
 }
 
@@ -164,6 +169,91 @@ func TestJobCommandNeutralizesCleanupError(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 	checkNeutralized(t, got.stderr)
+}
+
+func TestPrintResultNeutralizesVerdictAndReason(t *testing.T) {
+	const command, want = commandText, "x ## [error]a\n: :error::b"
+	for name, tc := range map[string]struct {
+		res  run.Result
+		want string
+	}{
+		"file verdict": {
+			run.Result{Verdict: run.Fail, Files: []run.FileResult{{Name: "a.hurl", Verdict: command}}},
+			"verdict: fail\na.hurl: " + want + " (requests 0, asserts 0)\n",
+		},
+		"file reason": {
+			run.Result{Verdict: run.Fail, Files: []run.FileResult{{Name: "a.hurl", Verdict: run.Undecidable, Reason: command}}},
+			"verdict: fail\na.hurl: undecidable (" + want + ") (requests 0, asserts 0)\n",
+		},
+		"reason": {run.Result{Verdict: run.Undecidable, Reason: command}, "verdict: undecidable (" + want + ")\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			printResult(&out, tc.res)
+			if got := out.String(); got != tc.want {
+				t.Errorf("stdout = %q, want %q", got, tc.want)
+			}
+			checkNeutralized(t, out.String())
+		})
+	}
+}
+
+// Pod 로그의 결과 줄에 든 판정과 이유는 job의 출력과, 저장한 result.json을 읽는 report의 출력에 나온다.
+func TestJobCommandNeutralizesPodResult(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	const jobs, pods = "/apis/batch/v1/namespaces/deploy-check/jobs", "/api/v1/namespaces/deploy-check/pods"
+	kubeconfig := kubeServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var reply any
+		switch {
+		case r.Method == http.MethodPost, r.Method == http.MethodDelete:
+			reply = metav1.Status{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}, Status: metav1.StatusSuccess}
+		case strings.HasPrefix(r.URL.Path, jobs+"/dc-"):
+			reply = batchv1.Job{
+				TypeMeta: metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
+				Status:   batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}},
+			}
+		case r.URL.Path == pods:
+			// Pod 이름을 Job 이름과 같게 두어 로그 요청의 경로에서 run_id를 읽는다.
+			_, name, _ := strings.Cut(r.URL.Query().Get("labelSelector"), "=")
+			reply = corev1.PodList{TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "PodList"}, Items: []corev1.Pod{{
+				ObjectMeta: metav1.ObjectMeta{Name: name},
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+					Name:  "deploycheck",
+					State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: exitUndecidable}},
+				}}},
+			}}}
+		case strings.HasPrefix(r.URL.Path, pods+"/dc-") && strings.HasSuffix(r.URL.Path, "/log"):
+			id := runid.ID(strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, pods+"/dc-"), "/log"))
+			if err := printResultLine(w, run.Result{
+				SchemaVersion: 1, RunID: id, Service: "demo", Target: "http://demo.demo.svc:8080", TargetVersion: "v2",
+				SuiteDigest: "sha256:0", ExpectedSource: "human", Verdict: run.Undecidable, Reason: commandText,
+				Files: []run.FileResult{{Name: "a.hurl", Verdict: commandText, Reason: commandText}},
+			}); err != nil {
+				t.Error(err)
+			}
+			return
+		default:
+			t.Errorf("모르는 요청 %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(reply); err != nil {
+			t.Error(err)
+		}
+	})
+	out := t.TempDir()
+	got := invokeJob(append(jobArgs(kubeconfig, out), "--context", "c")...)
+	if got.code != exitUndecidable || got.stderr != "" || !strings.Contains(got.stdout, "\na.hurl: ") {
+		t.Fatalf("%+v", got)
+	}
+	checkNeutralized(t, got.stdout)
+
+	code, stdout, stderr := runDispatch([]string{"report", "--out", out})
+	if code != exitUndecidable || stderr != "" {
+		t.Fatalf("code = %d, stderr = %q", code, stderr)
+	}
+	checkNeutralized(t, stdout)
 }
 
 func TestReportNeutralizesErrors(t *testing.T) {
