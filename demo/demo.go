@@ -16,7 +16,9 @@ import (
 
 const (
 	maxOrderBody = 4 << 10
-	timeLayout   = "2006-01-02T15:04:05.000Z"
+	// maxQuantity는 total_price가 넘치지 않게 하는 주문 수량 상한이다.
+	maxQuantity = 10000
+	timeLayout  = "2006-01-02T15:04:05.000Z"
 )
 
 type product struct {
@@ -132,7 +134,7 @@ func (s service) order(w http.ResponseWriter, r *http.Request) {
 		s.rejectOrder(w, r, "", http.StatusUnprocessableEntity, "unknown_item")
 		return
 	}
-	if req.Quantity < 1 {
+	if req.Quantity < 1 || req.Quantity > maxQuantity {
 		s.rejectOrder(w, r, "", http.StatusUnprocessableEntity, "invalid_quantity")
 		return
 	}

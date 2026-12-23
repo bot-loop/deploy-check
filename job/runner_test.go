@@ -14,8 +14,10 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
@@ -35,6 +37,9 @@ type api struct {
 	getStatus int    // 0이 아니면 Job 조회가 이 상태로 실패
 	onGet     func() // Job 조회 때 실행
 	logStatus int
+	// createStatus가 0이 아니면 생성이 이 상태로 실패. createApplied면 Job은 생긴다.
+	createStatus  int
+	createApplied bool
 
 	created []string
 	deletes []metav1.DeleteOptions
@@ -96,6 +101,13 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusConflict, metav1.StatusReasonAlreadyExists)
 			return
 		}
+		if a.createStatus != 0 {
+			if a.createApplied {
+				a.existing = &j
+			}
+			fail(a.createStatus, metav1.StatusReasonInternalError)
+			return
+		}
 		a.created = append(a.created, j.Name)
 		a.existing = &j
 		reply(http.StatusCreated, j)
@@ -105,6 +117,10 @@ func (a *api) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if a.getStatus != 0 {
 			fail(a.getStatus, metav1.StatusReasonInternalError)
+			return
+		}
+		if a.existing == nil {
+			fail(http.StatusNotFound, metav1.StatusReasonNotFound)
 			return
 		}
 		j := a.existing.DeepCopy()
@@ -347,7 +363,8 @@ func fakeClient(verb string, err error) *fake.Clientset {
 func TestRunnerCreateError(t *testing.T) {
 	client := fakeClient("create", errors.New("quota"))
 	wantVerdict(t, runJob(context.Background(), t, client), run.Undecidable, run.JobCreate)
-	if n := len(client.Actions()); n != 1 {
+	// 거절이 아닌 오류라 생성 뒤에 Job이 있는지 한 번 조회한다.
+	if n := len(client.Actions()); n != 2 {
 		t.Errorf("actions = %d", n)
 	}
 }
@@ -407,5 +424,72 @@ func TestRunnerInputError(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	if _, err := (Runner{Client: client}).Run(context.Background(), c); !errors.Is(err, run.ErrInput) || len(client.Actions()) != 0 {
 		t.Errorf("err = %v, actions = %v", err, client.Actions())
+	}
+}
+
+func TestRunnerCreateErrorDeletes(t *testing.T) {
+	// 응답은 오류인데 Job이 생겼으면 지운다.
+	applied := &api{createStatus: http.StatusInternalServerError, createApplied: true}
+	res := applied.run(t)
+	wantVerdict(t, res, run.Undecidable, run.JobCreate)
+	if len(applied.deletes) != 1 || res.CleanupError != "" {
+		t.Errorf("deletes = %d, cleanup = %q", len(applied.deletes), res.CleanupError)
+	}
+
+	missing := &api{createStatus: http.StatusInternalServerError}
+	res = missing.run(t)
+	wantVerdict(t, res, run.Undecidable, run.JobCreate)
+	if len(missing.deletes) != 0 || res.CleanupError != "" {
+		t.Errorf("deletes = %d, cleanup = %q", len(missing.deletes), res.CleanupError)
+	}
+
+	unknown := &api{createStatus: http.StatusInternalServerError, createApplied: true, getStatus: http.StatusInternalServerError}
+	res = unknown.run(t)
+	wantVerdict(t, res, run.Undecidable, run.JobCreate)
+	if len(unknown.deletes) != 0 || res.CleanupError == "" {
+		t.Errorf("deletes = %d, cleanup = %q", len(unknown.deletes), res.CleanupError)
+	}
+}
+
+// 생성이 실패한 이름의 Job이 다른 확인의 것이면 지우지 않는다.
+func TestRunnerCreateErrorKeepsOtherJob(t *testing.T) {
+	a := &api{createStatus: http.StatusInternalServerError}
+	other := existing(t, func(j *batchv1.Job) { j.Annotations[annotationVersion] = "other" })
+	a.onGet = func() { a.existing = other }
+	wantVerdict(t, a.run(t), run.Undecidable, run.JobCreate)
+	if len(a.deletes) != 0 {
+		t.Error("다른 확인의 Job을 지움")
+	}
+}
+
+func TestRunnerRejectsUncheckedPass(t *testing.T) {
+	log := result(run.Pass, func(r *run.Result) { r.VersionChecked = false })
+	a := done(batchv1.JobComplete, 0, log)
+	wantVerdict(t, a.run(t), run.Undecidable, run.JobResult)
+	if len(a.deletes) != 1 {
+		t.Errorf("deletes = %d", len(a.deletes))
+	}
+}
+
+// 4xx 거절은 Job이 생기지 않아 조회하지 않는다.
+func TestRunnerCreateRejected(t *testing.T) {
+	resource := schema.GroupResource{Group: "batch", Resource: "jobs"}
+	for name, tc := range map[string]struct {
+		err     error
+		actions int
+	}{
+		"forbidden":       {apierrors.NewForbidden(resource, "x", errors.New("denied")), 1},
+		"bad_request":     {apierrors.NewBadRequest("bad"), 1},
+		"request_timeout": {apierrors.NewGenericServerResponse(http.StatusRequestTimeout, "create", resource, "x", "", 0, false), 2},
+		"server_timeout":  {apierrors.NewTimeoutError("slow", 0), 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := fakeClient("create", tc.err)
+			res := runJob(context.Background(), t, client)
+			wantVerdict(t, res, run.Undecidable, run.JobCreate)
+			if n := len(client.Actions()); n != tc.actions || res.CleanupError != "" {
+				t.Errorf("actions = %d, cleanup = %q", n, res.CleanupError)
+			}
+		})
 	}
 }

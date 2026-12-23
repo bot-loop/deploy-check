@@ -88,6 +88,7 @@ deploycheck report [--out out] [--require-compare]
 | `range_not_ahead` | 알림 대상, 노트 | 새 ref가 이전 ref의 뒤가 아님 |
 | `range_limit` | 알림 대상, 노트 | 커밋 500개 초과 |
 | `github_api` | 알림 대상, 노트 | GitHub API 오류, 응답 잘림, 요청 제한 |
+| `ref_invalid` | 알림 대상 | 이전이나 새 버전이 커밋·태그 이름이 아님(다이제스트 등) |
 | `summary_empty` | 요약 | 근거가 있는 문장이 없음 |
 | `compare_missing` | 전체 판정 | 요구한 비교 결과가 없음 |
 

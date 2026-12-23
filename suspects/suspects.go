@@ -90,6 +90,11 @@ func Find(ctx context.Context, c *ghapi.Client, q Query) (r Report, err error) {
 		r.Reason = run.NoPreviousPass
 		return r, errors.New("이전 통과가 없음")
 	}
+	// 다이제스트만 있는 버전은 compare API의 ref가 아니다.
+	if err := errors.Join(merged.CheckRef(r.From), merged.CheckRef(r.To)); err != nil {
+		r.Reason = run.RefInvalid
+		return r, err
+	}
 	changes, err := merged.Between(ctx, c, q.Repository, r.From, r.To, merged.Options{WithFiles: true})
 	switch {
 	case errors.Is(err, merged.ErrNotAhead):

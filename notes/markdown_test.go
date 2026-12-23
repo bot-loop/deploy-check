@@ -55,6 +55,17 @@ func TestMarkdownEscapesHeadingAndLinks(t *testing.T) {
 	}
 }
 
+// notes.json의 절 제목은 규칙 파일 밖에서 바뀔 수 있다.
+func TestMarkdownEscapesSectionTitle(t *testing.T) {
+	n := Build(defaults(t), merged.Range{PRs: []merged.PR{{Number: 3, Title: "a"}}}, result(run.Pass), "https://e.test/1")
+	n.Sections[0].Title = "x\n\n[y](https://e.test) @team"
+	got := n.Markdown()
+	want := "\n## x  \\[y\\]\\(https\\:\\/\\/e\\.test\\) \\@\u200bteam\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("Markdown:\n%q\nwant %q", got, want)
+	}
+}
+
 func TestMarkdownCheckVerdict(t *testing.T) {
 	for verdict, label := range map[run.Verdict]string{run.Pass: "통과", run.Fail: "실패", run.Undecidable: "판정 불가"} {
 		t.Run(string(verdict), func(t *testing.T) {

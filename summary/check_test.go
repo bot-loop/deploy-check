@@ -20,6 +20,8 @@ func TestCheck(t *testing.T) {
 		"newline":               {"고침 (#1)\n## 제목", "unsafe"},
 		"trailing_newline":      {"고침 (#1)\n", "unsafe"},
 		"control":               {"고침\x00 (#1)", "unsafe"},
+		"bidi_override":         {"고침 \u202e(#1)", "unsafe"},
+		"zero_width_space":      {"고\u200b침 (#1)", "unsafe"},
 		"line_separator":        {"고침\u2028(#1)", "unsafe"},
 		"link":                  {"http://e.test 참고 (#1)", "unsafe"},
 		"link_https_upper":      {"HTTPS://e.test 참고 (#1)", "unsafe"},

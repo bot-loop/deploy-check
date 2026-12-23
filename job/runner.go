@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
+	"net/http"
 	"strings"
 	"time"
 
@@ -52,7 +52,7 @@ type failure struct {
 }
 
 // Run은 run.ErrInput으로 감싼 오류만 돌려준다. 클러스터 오류는 Result의 판정 불가로 나온다.
-// 만들었거나 이어받은 Job은 결과와 관계없이 지운다.
+// 만들었거나 이어받은 Job은 결과와 관계없이 지운다. 생성이 오류로 끝나도 이 확인의 Job이 생겼으면 지운다.
 func (r Runner) Run(ctx context.Context, c Config) (run.Result, error) {
 	// check는 대상 주소를 결과와 대조할 모양으로 바꾼다.
 	if err := c.check(); err != nil {
@@ -79,8 +79,17 @@ func (r Runner) Run(ctx context.Context, c Config) (run.Result, error) {
 	if ctx.Err() != nil {
 		return finish(&failure{reason: run.Cancelled}), nil
 	}
-	if f := r.create(ctx, manifest); f != nil {
-		return finish(f), nil
+	cleanup := func(remove func(context.Context, *batchv1.Job) error) {
+		if err := remove(ctx, manifest); err != nil {
+			res.CleanupError = fmt.Sprintf("job %s/%s 삭제 실패: %v", manifest.Namespace, manifest.Name, err)
+		}
+	}
+	if f, unknown := r.create(ctx, manifest); f != nil {
+		res = finish(f)
+		if unknown {
+			cleanup(r.deleteCreated)
+		}
+		return res, nil
 	}
 	got, f := r.collect(ctx, c, manifest)
 	if f == nil {
@@ -88,40 +97,71 @@ func (r Runner) Run(ctx context.Context, c Config) (run.Result, error) {
 	} else {
 		res = finish(f)
 	}
-	if err := r.delete(ctx, manifest); err != nil {
-		res.CleanupError = fmt.Sprintf("job %s/%s 삭제 실패: %v", manifest.Namespace, manifest.Name, err)
-	}
+	cleanup(r.delete)
 	return res, nil
 }
 
 // create는 Job을 만든다. 같은 확인의 Job이 이미 있으면 그것을 이어받는다.
-func (r Runner) create(ctx context.Context, j *batchv1.Job) *failure {
+// unknown은 생성 요청이 거절이 아닌 오류로 끝나 Job이 생겼는지 모른다는 뜻이다.
+func (r Runner) create(ctx context.Context, j *batchv1.Job) (_ *failure, unknown bool) {
 	// 요청 도중의 취소는 Job이 생겼는지 알 수 없게 만들어 끊지 않는다. 취소는 다음 단계에서 본다.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
 	defer cancel()
 	jobs := r.Client.BatchV1().Jobs(j.Namespace)
 	_, err := jobs.Create(ctx, j, metav1.CreateOptions{})
 	if err == nil {
-		return nil
+		return nil, false
 	}
 	if !apierrors.IsAlreadyExists(err) {
-		return &failure{run.JobCreate, err.Error()}
+		return &failure{run.JobCreate, err.Error()}, !rejected(err)
 	}
 	old, err := jobs.Get(ctx, j.Name, metav1.GetOptions{})
 	if err != nil {
-		return &failure{run.JobCreate, err.Error()}
-	}
-	got := maps.Clone(j.Annotations)
-	for k := range got {
-		got[k] = old.Annotations[k]
+		return &failure{run.JobCreate, err.Error()}, false
 	}
 	switch {
-	case !maps.Equal(got, j.Annotations):
-		return &failure{run.JobCreate, "같은 이름의 다른 확인 Job이 있음: " + j.Name}
+	case !sameCheck(j, old):
+		return &failure{run.JobCreate, "같은 이름의 다른 확인 Job이 있음: " + j.Name}, false
 	case old.DeletionTimestamp != nil:
-		return &failure{run.JobCreate, "같은 이름의 Job이 삭제 중임: " + j.Name}
+		return &failure{run.JobCreate, "같은 이름의 Job이 삭제 중임: " + j.Name}, false
 	}
-	return nil
+	return nil, false
+}
+
+// rejected는 API 서버가 요청을 4xx로 거절해 객체가 생기지 않은 것이다. 408은 처리 여부를 알 수 없다.
+func rejected(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	code := status.Status().Code
+	return code >= 400 && code < 500 && code != http.StatusRequestTimeout
+}
+
+// sameCheck는 old가 j의 annotation을 모두 같은 값으로 갖는지 본다.
+func sameCheck(j, old *batchv1.Job) bool {
+	for k, v := range j.Annotations {
+		if old.Annotations[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// deleteCreated는 생성이 오류로 끝난 뒤에 이 확인의 Job이 있으면 지운다.
+func (r Runner) deleteCreated(ctx context.Context, j *batchv1.Job) error {
+	getCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), requestTimeout)
+	defer cancel()
+	old, err := r.Client.BatchV1().Jobs(j.Namespace).Get(getCtx, j.Name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+		return nil
+	case err != nil:
+		return err
+	case !sameCheck(j, old):
+		return nil
+	}
+	return r.delete(ctx, j)
 }
 
 // state는 Job과 그 Pod을 한 번 조회한 결과다.
@@ -234,6 +274,10 @@ func (r Runner) collect(ctx context.Context, c Config, j *batchv1.Job) (run.Resu
 	}
 	if res.RunID != c.RunID || res.Service != c.Service || res.Target != c.Target || res.TargetVersion != c.TargetVersion {
 		return run.Result{}, &failure{run.JobResult, "결과가 요청한 실행의 것이 아님"}
+	}
+	// Job은 늘 버전 확인 인자를 주므로 확인 없는 통과는 이 Job이 낸 결과가 아니다.
+	if res.Verdict == run.Pass && !res.VersionChecked {
+		return run.Result{}, &failure{run.JobResult, "통과 결과에 버전 확인이 없음"}
 	}
 	codes := map[run.Verdict]int32{run.Pass: 0, run.Fail: 1, run.Undecidable: 3}
 	if code, ok := codes[res.Verdict]; !ok || code != terminated.ExitCode {

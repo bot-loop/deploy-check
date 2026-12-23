@@ -62,7 +62,10 @@ func reject(numbers map[string]bool, s string) string {
 
 func unsafe(s string) bool {
 	lower := strings.ToLower(s)
-	return strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) ||
+	return strings.ContainsFunc(s, func(r rune) bool {
+		// Cf는 U+202E 같은 서식 문자다. 화면에 보이는 글의 순서나 모양을 바꾼다.
+		return unicode.In(r, unicode.Cc, unicode.Cf) || r == '\u2028' || r == '\u2029'
+	}) ||
 		slices.ContainsFunc(unsafeParts, func(part string) bool { return strings.Contains(lower, part) })
 }
 

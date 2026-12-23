@@ -58,6 +58,7 @@ const (
 	RangeNotAhead   Reason = "range_not_ahead"
 	RangeLimit      Reason = "range_limit"
 	GitHubAPI       Reason = "github_api"
+	RefInvalid      Reason = "ref_invalid"
 	SummaryEmpty    Reason = "summary_empty"
 	CompareMissing  Reason = "compare_missing"
 )
@@ -69,7 +70,7 @@ func Reasons() []Reason {
 		RuntimeError, NoAssert, EntriesMissing, VersionMismatch, JobCreate, JobAPI, JobTimeout, JobPod, JobResult,
 		DBCreate, TargetStart, TargetExit, RequestError, BaselineNoisy, ResponseLimit, NoComparable,
 		LogEmpty, LogRotated, LogUnreadable, LogLimit, NoPreviousPass, RangeNotAhead, RangeLimit, GitHubAPI,
-		SummaryEmpty, CompareMissing,
+		RefInvalid, SummaryEmpty, CompareMissing,
 	}
 }
 
