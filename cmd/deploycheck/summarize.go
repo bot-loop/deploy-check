@@ -36,7 +36,7 @@ func summarizeCommand(ctx context.Context, args []string, getenv func(string) st
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", neutralize.Replace(err.Error()))
+		printError(stderr, err.Error())
 		return code
 	}
 	if fs.NArg() > 0 {

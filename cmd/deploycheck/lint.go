@@ -17,7 +17,7 @@ func lintCommand(_ context.Context, args []string, stdout, stderr io.Writer) int
 		return exitUsage
 	}
 	if fs.NArg() > 0 {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: unexpected argument %q\n", fs.Arg(0))
+		printError(stderr, fmt.Sprintf("unexpected argument %q", fs.Arg(0)))
 		return exitUsage
 	}
 	suites, violations, err := suite.LintRoot(*root)
@@ -27,11 +27,11 @@ func lintCommand(_ context.Context, args []string, stdout, stderr io.Writer) int
 	_, _ = fmt.Fprintf(stderr, "services: %d, violations: %d\n", suites, len(violations))
 	switch {
 	case err != nil:
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %v\n", err)
+		printError(stderr, err.Error())
 		return exitUsage
 	// 검사한 서비스가 없으면 통과가 아니다.
 	case suites == 0:
-		_, _ = fmt.Fprintf(stderr, "deploycheck: no service directory in %q\n", *root)
+		printError(stderr, fmt.Sprintf("no service directory in %q", *root))
 		return exitUsage
 	case len(violations) > 0:
 		return exitFail

@@ -37,7 +37,7 @@ func jobCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %v\n", err)
+		printError(stderr, err.Error())
 		return code
 	}
 	if fs.NArg() > 0 {
@@ -77,7 +77,7 @@ func jobCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	}
 	printResult(stdout, res)
 	if res.CleanupError != "" {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", res.CleanupError)
+		printError(stderr, res.CleanupError)
 	}
 	rec.Result = res
 	if err := save(*out, rec); err != nil {

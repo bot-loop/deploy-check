@@ -44,7 +44,7 @@ func compareCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %v\n", err)
+		printError(stderr, err.Error())
 		return code
 	}
 	if fs.NArg() > 0 {

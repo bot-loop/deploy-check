@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -43,7 +44,7 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", neutralize.Replace(err.Error()))
+		printError(stderr, err.Error())
 		return code
 	}
 	// 이번 실행이 결과를 남기지 못해도 이전 통과 결과가 읽히지 않게 인자를 보기 전에 지운다.
@@ -152,7 +153,7 @@ func printResult(w io.Writer, res run.Result) {
 	printQuoted(w, "  ", res.Detail)
 	for _, f := range res.Files {
 		_, _ = fmt.Fprintf(w, "%s: %s%s (requests %d, asserts %d)\n",
-			neutralize.Replace(suite.QuotePath(f.Name)), f.Verdict, reasonSuffix(f.Reason), f.Requests, f.Asserts)
+			neutralize(suite.QuotePath(f.Name)), f.Verdict, reasonSuffix(f.Reason), f.Requests, f.Asserts)
 		for _, failure := range f.Failures {
 			_, _ = fmt.Fprintf(w, "  request %d, line %d\n", failure.Request, failure.Line)
 			printQuoted(w, "    ", failure.Message)
@@ -167,12 +168,25 @@ func reasonSuffix(r run.Reason) string {
 	return " (" + string(r) + ")"
 }
 
-// 러너는 CR도 줄 끝으로 읽고, "::"는 줄 머리에서만 "##["는 줄 어디에서나 명령으로 읽는다.
-var neutralize = strings.NewReplacer("\r\n", "\n", "\r", "\n", "##[", "## [")
+// 러너는 CR도 줄 끝으로 읽고, "##["는 줄 어디에서나, "::"는 앞 공백을 뗀 줄 머리에서만 명령으로 읽는다.
+var (
+	commandMarks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "##[", "## [")
+	lineCommand  = regexp.MustCompile(`(?m)^([\s\v\x{85}\p{Z}]*)::`)
+)
+
+// neutralize는 바깥에서 온 문구를 CI가 명령으로 읽지 않게 바꾼다. 줄 머리의 "::"는 ": :"가 된다.
+func neutralize(text string) string {
+	return lineCommand.ReplaceAllString(commandMarks.Replace(text), "$1: :")
+}
+
+// printError는 오류 문구에 PR, 설정 저장소, 대상, 클러스터에서 온 값이 섞일 수 있어 neutralize를 거쳐 쓴다.
+func printError(w io.Writer, text string) {
+	_, _ = fmt.Fprintf(w, "deploycheck: %s\n", neutralize(text))
+}
 
 // printQuoted는 대상 응답이 섞인 문구를 CI가 명령으로 읽지 않게 줄마다 "| "를 붙여 쓴다.
 func printQuoted(w io.Writer, indent, text string) {
-	if text = strings.TrimRight(neutralize.Replace(text), "\n"); text == "" {
+	if text = strings.TrimRight(commandMarks.Replace(text), "\n"); text == "" {
 		return
 	}
 	for _, line := range strings.Split(text, "\n") {

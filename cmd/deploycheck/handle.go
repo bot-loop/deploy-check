@@ -39,9 +39,8 @@ func handleCommand(ctx context.Context, args []string, getenv func(string) strin
 	if errors.Is(parseErr, flag.ErrHelp) {
 		return exitUsage
 	}
-	// 오류 문구에 설정 저장소의 값이 섞일 수 있어 CI가 명령으로 읽지 않게 쓴다.
 	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", neutralize.Replace(err.Error()))
+		printError(stderr, err.Error())
 		return code
 	}
 	// 이번 실행이 결과를 남기지 못해도 이전 통과 결과가 읽히지 않게 인자를 보기 전에 지운다.
@@ -118,7 +117,7 @@ func report(task deployverify.Task, rules string, o deployverify.Outcome, out st
 		_, _ = fmt.Fprintf(stdout, "service: %s\n", res.Service)
 		printResult(stdout, res)
 		if res.CleanupError != "" {
-			_, _ = fmt.Fprintf(stderr, "deploycheck: %s\n", res.CleanupError)
+			printError(stderr, res.CleanupError)
 		}
 		verdicts[res.Verdict] = true
 		err := save(filepath.Join(out, res.Service), runrecord.Run{
@@ -127,7 +126,7 @@ func report(task deployverify.Task, rules string, o deployverify.Outcome, out st
 		})
 		if err != nil {
 			saved = false
-			_, _ = fmt.Fprintf(stderr, "deploycheck: %s: %v\n", res.Service, err)
+			printError(stderr, fmt.Sprintf("%s: %v", res.Service, err))
 		}
 	}
 	// 관련 PR 계산의 실패는 종료 코드를 바꾸지 않는다. 저장 실패만 바꾼다.
@@ -139,7 +138,7 @@ func report(task deployverify.Task, rules string, o deployverify.Outcome, out st
 		}
 		if err := saveSuspects(filepath.Join(out, s.Service), cmd, s.Report); err != nil {
 			saved = false
-			_, _ = fmt.Fprintf(stderr, "deploycheck: %s: %v\n", s.Service, err)
+			printError(stderr, fmt.Sprintf("%s: %v", s.Service, err))
 		}
 	}
 	switch {
