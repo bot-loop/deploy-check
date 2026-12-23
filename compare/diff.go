@@ -2,6 +2,7 @@ package compare
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -59,15 +60,15 @@ type summary struct {
 	noise        []string
 	differences  []Difference
 	compared     int  // 잡음이 아닌 사실의 수
-	jsonBody     bool // JSON 본문을 낸 응답이 있음
-	bodyCompared int  // compared 가운데 JSON 본문 사실
+	hasBody      bool // 본문을 낸 응답이 있음
+	bodyCompared int  // compared 가운데 본문 사실
 }
 
 func (t *tally) summary() summary {
 	s := summary{noise: []string{}, differences: []Difference{}}
 	for field := range t.fields {
-		body := strings.HasPrefix(field, "body:")
-		s.jsonBody = s.jsonBody || body
+		body := field == "body" || strings.HasPrefix(field, "body:")
+		s.hasBody = s.hasBody || body
 		if t.noise[partKey{field, partType}] || t.noise[partKey{field, partValue}] {
 			continue
 		}
@@ -76,10 +77,12 @@ func (t *tally) summary() summary {
 			s.bodyCompared++
 		}
 	}
-	for k := range t.noise {
-		s.noise = append(s.noise, k.field+" "+k.part)
+	// 필드 이름은 대상이 정하므로 보고에서 자른다. 순서가 흔들리지 않게 자르기 전 이름으로 정렬한다.
+	for _, k := range slices.SortedFunc(maps.Keys(t.noise), func(a, b partKey) int {
+		return cmp.Or(cmp.Compare(a.field, b.field), cmp.Compare(a.part, b.part))
+	}) {
+		s.noise = append(s.noise, clip(k.field)+" "+k.part)
 	}
-	slices.Sort(s.noise)
 	for k, d := range t.diffs {
 		if t.noise[k] {
 			continue
@@ -90,5 +93,8 @@ func (t *tally) summary() summary {
 	slices.SortFunc(s.differences, func(a, b Difference) int {
 		return cmp.Or(cmp.Compare(a.Field, b.Field), cmp.Compare(a.Part, b.Part))
 	})
+	for i := range s.differences {
+		s.differences[i].Field = clip(s.differences[i].Field)
+	}
 	return s
 }

@@ -152,6 +152,7 @@ deploycheck report [--out out] [--require-compare]
 | `requests` | 배열 | 요청별 판정 |
 | `requests[].name`, `.method`, `.path` | 문자열 | 요청 |
 | `requests[].verdict`, `.reason` | 문자열 | 요청의 판정과 이유(이유는 없으면 생략) |
+| `requests[].cause` | 문자열, 없으면 생략 | `request_error`의 원인. `connection_refused`, `dns`, `tls`, `timeout`, `body_read`, `other` |
 | `requests[].compared` | 정수 | 잡음이 아닌 사실의 수 |
 | `requests[].noise` | 문자열 배열 | 잡음인 필드와 부분(`body:/now value`) |
 | `requests[].differences` | 배열 | 차이 |

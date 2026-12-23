@@ -236,6 +236,13 @@ func TestLogsSettle(t *testing.T) {
 func TestLogsRotated(t *testing.T) {
 	a := line("a")
 	for name, rotate := range map[string]func(t *testing.T, path string){
+		// copytruncate 뒤에 시작 위치보다 크게 다시 쓴 파일.
+		"rewritten": func(t *testing.T, path string) {
+			if err := os.Truncate(path, 0); err != nil {
+				t.Error(err)
+			}
+			appendFile(t, path, strings.Repeat(line("b"), 100))
+		},
 		"truncated": func(t *testing.T, path string) {
 			if err := os.Truncate(path, 0); err != nil {
 				t.Error(err)
@@ -262,6 +269,17 @@ func TestLogsRotated(t *testing.T) {
 			wantLogs(t, r, run.Undecidable, run.LogRotated)
 		})
 	}
+}
+
+// 시작 위치 앞의 끝부분만 비교하므로 큰 파일에 덧붙인 것은 교체가 아니다.
+func TestLogsLargeEarlierFile(t *testing.T) {
+	a := line("a")
+	logs := logFiles(t)
+	for _, p := range logs.paths() {
+		appendFile(t, p, strings.Repeat(a, markTail))
+	}
+	r := compareRun(t, logConfig(t, logs, writes(t, [3]string{a, a, a})))
+	wantLogs(t, r, run.Pass, "")
 }
 
 func TestLogsKindLimit(t *testing.T) {

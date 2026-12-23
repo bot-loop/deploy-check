@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -215,6 +219,68 @@ func TestCompareRequestError(t *testing.T) {
 	})
 }
 
+// 앞 대상이 상한을 넘겨도 뒤 대상의 연결 실패가 먼저인 판정이다.
+func TestCompareRequestErrorBeforeResponseLimit(t *testing.T) {
+	big := `"` + strings.Repeat("a", maxBody) + `"`
+	closed := httptest.NewServer(reply(`{}`))
+	closed.Close()
+	for name, urls := range map[string][3]string{
+		"primary_over":   {serve(t, reply(big)), serve(t, reply(`{}`)), closed.URL},
+		"candidate_over": {serve(t, reply(`{}`)), closed.URL, serve(t, reply(big))},
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantVerdict(t, compareRun(t, config(urls[0], urls[1], urls[2])), run.Undecidable, run.RequestError)
+		})
+	}
+}
+
+func TestCompareRequestErrorCause(t *testing.T) {
+	closed := httptest.NewServer(reply(`{}`))
+	closed.Close()
+	untrusted := httptest.NewUnstartedServer(reply(`{}`))
+	untrusted.Config.ErrorLog = log.New(io.Discard, "", 0)
+	untrusted.StartTLS()
+	t.Cleanup(untrusted.Close)
+	for name, tc := range map[string]struct{ candidate, cause string }{
+		"refused":     {closed.URL, causeRefused},
+		"certificate": {untrusted.URL, causeTLS},
+		"tls_to_http": {strings.Replace(serve(t, reply(`{}`)), "http://", "https://", 1), causeTLS},
+		"dns":         {"http://deploy-check.invalid", causeDNS},
+		"body_read": {serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "10")
+			_, _ = io.WriteString(w, "{}")
+		}), causeBodyRead},
+		"closed_without_response": {serve(t, func(http.ResponseWriter, *http.Request) {
+			panic(http.ErrAbortHandler)
+		}), causeOther},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := compareRun(t, config(serve(t, reply(`{}`)), serve(t, reply(`{}`)), tc.candidate))
+			wantVerdict(t, r, run.Undecidable, run.RequestError)
+			if got := only(t, r).Cause; got != tc.cause {
+				t.Fatalf("cause = %q, want %q", got, tc.cause)
+			}
+		})
+	}
+}
+
+// 30초 상한과 상대가 보낸 TLS 경고는 서버로 만들기 어려워 오류 값으로 확인한다.
+func TestCauseOf(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err   error
+		cause string
+	}{
+		"deadline":     {&url.Error{Op: "Get", Err: context.DeadlineExceeded}, causeTimeout},
+		"net_timeout":  {&net.OpError{Op: "dial", Err: os.ErrDeadlineExceeded}, causeTimeout},
+		"body_timeout": {fmt.Errorf("%w: %w", errBodyRead, context.DeadlineExceeded), causeTimeout},
+		"alert":        {&net.OpError{Op: "remote error", Err: errors.New("tls: bad certificate")}, causeTLS},
+	} {
+		if got := causeOf(tc.err); got != tc.cause {
+			t.Errorf("%s: %q, want %q", name, got, tc.cause)
+		}
+	}
+}
+
 func TestCompareInterrupted(t *testing.T) {
 	stop := make(chan struct{})
 	slow := func(w http.ResponseWriter, r *http.Request) {
@@ -233,8 +299,9 @@ func TestCompareInterrupted(t *testing.T) {
 			t.Fatalf("report = %+v", r)
 		}
 		for _, q := range r.Requests {
-			if q.Verdict != run.Undecidable || q.Reason != want {
-				t.Errorf("%s: %s %s", q.Name, q.Verdict, q.Reason)
+			// 끊긴 요청은 대상의 오류가 아니라 원인을 싣지 않는다.
+			if q.Verdict != run.Undecidable || q.Reason != want || q.Cause != "" {
+				t.Errorf("%s: %s %s %q", q.Name, q.Verdict, q.Reason, q.Cause)
 			}
 		}
 	}
@@ -285,6 +352,15 @@ func TestCompareAllNoise(t *testing.T) {
 	if q := only(t, r); q.Compared != 2 { // status, content-type
 		t.Fatalf("compared = %d", q.Compared)
 	}
+}
+
+// JSON이 아닌 본문이 기존 둘끼리 다르면 본문에는 비교할 것이 없다.
+func TestCompareNotJSONAllNoise(t *testing.T) {
+	plain := func(body string) string {
+		return serve(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })
+	}
+	r := compareRun(t, config(plain("one"), plain("two"), plain("broken")))
+	wantVerdict(t, r, run.Undecidable, run.NoComparable)
 }
 
 func TestCompareNotJSON(t *testing.T) {
@@ -361,6 +437,10 @@ func TestCompareRejectsSameTarget(t *testing.T) {
 		"https_port":          {"https://example.test", b, "https://example.test:443"},
 		"mapped_ip":           {a, b, "http://[::ffff:127.0.0.1]:1001"},
 		"other_scheme":        {a, b, "https://127.0.0.1:1001"},
+		"localhost_name":      {a, b, "http://localhost:1001"},
+		"ipv6_loopback":       {"http://[::1]:1001", b, "http://LOCALHOST.:1001"},
+		"leading_zero_port":   {a, b, "http://127.0.0.1:01001"},
+		"zero_default_port":   {"http://example.test", b, "http://example.test:080"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := Run(context.Background(), config(urls[0], urls[1], urls[2]))
