@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -517,5 +518,57 @@ func TestRunnerCreateRejected(t *testing.T) {
 				t.Errorf("actions = %d, cleanup = %q", n, res.CleanupError)
 			}
 		})
+	}
+}
+
+const forged = "::error::forged"
+
+func TestRunnerRejectsUnknownFileVerdict(t *testing.T) {
+	good := run.FileResult{Name: "a.hurl", Verdict: run.Pass, Requests: 1, DeclaredRequests: 1, Asserts: 1}
+	for name, verdict := range map[string]run.Verdict{
+		"arbitrary": forged, "empty": "", "upper_case": "PASS", "trailing_space": "pass ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			// 정상인 파일 뒤의 파일도 검사한다.
+			bad := good
+			bad.Name, bad.Verdict = "b.hurl", verdict
+			checkRejected(t, func(r *run.Result) { r.Files = []run.FileResult{good, bad} })
+		})
+	}
+}
+
+func TestRunnerRejectsUnknownReason(t *testing.T) {
+	for name, mutate := range map[string]func(*run.Result){
+		"overall": func(r *run.Result) { r.Reason = forged },
+		"file": func(r *run.Result) {
+			r.Files = []run.FileResult{{Name: "a.hurl", Verdict: run.Undecidable, Reason: forged}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) { checkRejected(t, mutate) })
+	}
+}
+
+// checkRejected는 전체 판정과 종료 코드가 맞아도 mutate가 넣은 값 때문에 결과를 버리는지 본다.
+func checkRejected(t *testing.T, mutate func(*run.Result)) {
+	t.Helper()
+	for verdict, code := range map[run.Verdict]int32{run.Pass: 0, run.Fail: 1, run.Undecidable: 3} {
+		a := done(batchv1.JobComplete, code, result(verdict, mutate))
+		res := a.run(t)
+		wantVerdict(t, res, run.Undecidable, run.JobResult)
+		if len(res.Files) != 0 || strings.Contains(res.Detail, "forged") || len(a.deletes) != 1 {
+			t.Errorf("%s: files = %+v, detail = %q, deletes = %d", verdict, res.Files, res.Detail, len(a.deletes))
+		}
+	}
+}
+
+func TestRunnerKeepsKnownFileValues(t *testing.T) {
+	files := []run.FileResult{{Name: "pass.hurl", Verdict: run.Pass}, {Name: "fail.hurl", Verdict: run.Fail}}
+	for _, reason := range run.Reasons() {
+		files = append(files, run.FileResult{Name: string(reason) + ".hurl", Verdict: run.Undecidable, Reason: reason})
+	}
+	res := done(batchv1.JobFailed, 1, result(run.Fail, func(r *run.Result) { r.Files = files })).run(t)
+	wantVerdict(t, res, run.Fail, "")
+	if !reflect.DeepEqual(res.Files, files) {
+		t.Errorf("files = %+v, want %+v", res.Files, files)
 	}
 }

@@ -172,6 +172,7 @@ deploycheck job --service <이름> --version <버전> --image <이미지> --targ
 - Job 이름은 `dc-<run_id>`. Pod 로그의 결과 줄을 읽고 요청한 실행의 것인지, 컨테이너 종료 코드와 맞는지 대조함
 - Job 생성이 4xx 거절이 아닌 오류(시간 초과, 연결 끊김, 5xx)로 끝나면 Job을 조회해 이 확인의 것이면 지움. 조회나 삭제에 실패하면 `cleanup_error`를 남김
 - 통과 결과에 `version_checked`가 없으면 `job_result`
+- 파일별 판정이 `pass`, `fail`, `undecidable` 밖이거나 전체·파일별 이유가 [이유 코드 표](docs/report-format.md) 밖이면 결과를 버리고 `job_result`. 이미지의 `deploycheck`가 더 새 버전이라 이유 코드가 늘었을 때도 같음
 - 수집이 끝나거나 취소되거나 실패하면 Job과 Pod을 지움. 삭제에 실패하면 판정은 그대로 두고 `cleanup_error`를 남기며 600초 뒤 TTL이 지움
 - 판정 불가 이유: `job_create`, `job_api`, `job_timeout`, `job_pod`, `job_result`, `version_mismatch`, `cancelled`
 - 시작할 때 지우는 이전 출력은 `run`과 같음. 플래그 해석 오류나 남는 인자로 끝나면 지우지 않음

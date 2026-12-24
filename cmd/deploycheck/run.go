@@ -144,7 +144,7 @@ func save(dir string, rec runrecord.Run) error {
 	return pending.Commit()
 }
 
-// printResult는 Pod 로그에서 읽은 결과도 쓴다. 그 파일 이름, 판정, 이유는 이 프로세스가 검사하지 않은 값이다.
+// printResult는 Pod 로그에서 읽은 결과도 쓴다. 판정과 이유는 job이 정해진 값인지 보지만 파일 이름과 문구는 검사하지 않은 값이다.
 func printResult(w io.Writer, res run.Result) {
 	_, _ = fmt.Fprintf(w, "verdict: %s%s\n", res.Verdict, reasonSuffix(res.Reason))
 	printQuoted(w, "  ", res.Detail)
@@ -158,7 +158,7 @@ func printResult(w io.Writer, res run.Result) {
 	}
 }
 
-// reasonSuffix의 이유는 Pod 로그나 result.json에서 읽은 값일 수 있어 neutral.Text를 거친다.
+// reasonSuffix의 이유는 result.json에서 읽은 값일 수 있어 neutral.Text를 거친다.
 func reasonSuffix(r run.Reason) string {
 	if r == "" {
 		return ""

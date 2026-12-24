@@ -72,7 +72,7 @@ deploycheck report [--out out] [--require-compare]
 | `job_api` | 기대값 | Job이나 Pod을 읽지 못함 |
 | `job_timeout` | 기대값 | Job이 상한 안에 끝나지 않음 |
 | `job_pod` | 기대값 | 확인 Pod이 정상으로 실행되지 않음 |
-| `job_result` | 기대값 | Pod 로그의 결과 줄이 없거나 요청한 실행과 다름 |
+| `job_result` | 기대값 | Pod 로그의 결과 줄이 없거나 요청한 실행과 다름, 판정이나 이유가 정해진 값이 아님 |
 | `db_create` | 기대값 | 실행별 DB를 만들지 못함 |
 | `target_start` | 기대값 | 대상 프로그램이 뜨지 않음 |
 | `target_exit` | 기대값 | 대상 프로그램이 확인 중에 끝남 |

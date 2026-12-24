@@ -194,8 +194,8 @@ func TestPrintResultNeutralizesVerdictAndReason(t *testing.T) {
 	}
 }
 
-// Pod 로그의 결과 줄에 든 판정과 이유는 job의 출력과, 저장한 result.json을 읽는 report의 출력에 나온다.
-func TestJobCommandNeutralizesPodResult(t *testing.T) {
+// Pod 로그의 결과 줄에 든 정해지지 않은 판정과 이유는 출력, result.json, span 어디에도 남지 않는다.
+func TestJobCommandDropsForgedPodResult(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	const jobs, pods = "/apis/batch/v1/namespaces/deploy-check/jobs", "/api/v1/namespaces/deploy-check/pods"
 	kubeconfig := kubeServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -240,11 +240,39 @@ func TestJobCommandNeutralizesPodResult(t *testing.T) {
 	})
 	out := t.TempDir()
 	got := invokeJob(append(jobArgs(kubeconfig, out), "--context", "c")...)
-	if got.code != exitUndecidable || got.stderr != "" || !strings.Contains(got.stdout, "\na.hurl: ") {
+	if got.code != exitUndecidable || got.stderr != "" || !strings.HasPrefix(got.stdout, "verdict: undecidable (job_result)\n") {
 		t.Fatalf("%+v", got)
 	}
-	checkNeutralized(t, got.stdout)
+	written := map[string]string{"stdout": got.stdout}
+	for _, name := range []string{"result.json", "spans.jsonl"} {
+		data, err := os.ReadFile(filepath.Join(out, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(data), string(run.JobResult)) {
+			t.Errorf("%s에 job_result가 없음: %s", name, data)
+		}
+		written[name] = string(data)
+	}
+	for name, text := range written {
+		if strings.Contains(text, "[error]") || strings.Contains(text, ":error::") {
+			t.Errorf("%s에 Pod 로그의 값이 남음: %s", name, text)
+		}
+	}
+}
 
+// result.json은 이 프로세스가 쓴 것이 아닐 수 있다.
+func TestReportCommandNeutralizesReason(t *testing.T) {
+	out := t.TempDir()
+	data, err := json.Marshal(run.Result{
+		SchemaVersion: 1, Service: "demo", TargetVersion: "v2", Verdict: run.Undecidable, Reason: commandText,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(out, "result.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	code, stdout, stderr := runDispatch([]string{"report", "--out", out})
 	if code != exitUndecidable || stderr != "" {
 		t.Fatalf("code = %d, stderr = %q", code, stderr)
