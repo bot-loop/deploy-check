@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -23,8 +22,7 @@ import (
 // summarizeCommand는 모델을 부르지 않는다. 요청 파일을 쓰거나, 모델이 돌려준 응답 파일을 검사해 노트에 넣는다.
 func summarizeCommand(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	var cmd runrecord.Command
-	fs := flag.NewFlagSet("deploycheck summarize", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck summarize", stderr)
 	notesPath := fs.String("notes", "", "notes.json written by the notes command (required)")
 	requestOut := fs.String("request-out", "", "write the model request to this file")
 	response := fs.String("response", "", "model response JSON to check")

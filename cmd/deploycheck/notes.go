@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"net/url"
@@ -32,8 +31,7 @@ const (
 func notesCommand(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	var repo, from, to string
 	var cmd runrecord.Command
-	fs := flag.NewFlagSet("deploycheck notes", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck notes", stderr)
 	fs.StringVar(&repo, "repo", "", "source repository, owner/name (required)")
 	fs.StringVar(&from, "from", "", "previously deployed ref (required)")
 	fs.StringVar(&to, "to", "", "deployed ref (required)")

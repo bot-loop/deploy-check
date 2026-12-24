@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -116,6 +117,49 @@ func TestCommandsNeutralizeErrors(t *testing.T) {
 	}
 }
 
+// 사용법에 적힌 하위 명령을 모두 돌려, 새 명령이 flag 오류를 그대로 쓰면 실패하게 한다.
+func TestCommandsNeutralizeFlagErrors(t *testing.T) {
+	names := map[string]bool{}
+	for _, m := range regexp.MustCompile(`(?m)^(?:usage:)?\s+deploycheck (\S+)`).FindAllStringSubmatch(usage, -1) {
+		names[m[1]] = true
+	}
+	if len(names) == 0 {
+		t.Fatal("사용법에서 하위 명령을 읽지 못함")
+	}
+	for name := range names {
+		for kind, arg := range map[string]string{
+			"flag provided but not defined": "-" + commandText,
+			"bad flag syntax":               "---" + commandText,
+		} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				// 해석이 실패해도 이전 출력을 지우는 명령이 있어 --out을 준다.
+				code, stdout, stderr := runDispatch([]string{name, arg, "--out", t.TempDir()})
+				if code != exitUsage || stdout != "" || !strings.HasPrefix(stderr, kind) {
+					t.Errorf("code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+				}
+				checkNeutralized(t, stderr)
+			})
+		}
+	}
+}
+
+func TestNeutralWriter(t *testing.T) {
+	var out bytes.Buffer
+	if n, err := (neutralWriter{&out}).Write([]byte(commandText)); n != len(commandText) || err != nil {
+		t.Errorf("n = %d, err = %v", n, err)
+	}
+	checkNeutralized(t, out.String())
+
+	r, w := io.Pipe()
+	want := errors.New("closed")
+	if err := r.CloseWithError(want); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := (neutralWriter{w}).Write([]byte("x")); n != 0 || !errors.Is(err, want) {
+		t.Errorf("n = %d, err = %v", n, err)
+	}
+}
+
 // %q로 쓰는 값은 줄바꿈이 이스케이프되고 "##["만 남는다.
 func TestCommandsNeutralizeQuotedValues(t *testing.T) {
 	empty := filepath.Join(t.TempDir(), "##[error]x")
@@ -124,6 +168,7 @@ func TestCommandsNeutralizeQuotedValues(t *testing.T) {
 	}
 	for name, got := range map[string]call{
 		"db-sweep argument": sweep(t, testAdminURL, "##[error]x"),
+		"db-sweep value":    sweep(t, testAdminURL, "--older-than", "##[error]x"),
 		"lint argument":     invokeLint("##[error]x"),
 		"lint empty root":   invokeLint("--root", empty),
 	} {

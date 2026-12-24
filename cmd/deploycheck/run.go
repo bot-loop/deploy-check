@@ -23,8 +23,7 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	var c run.Config
 	var rec runrecord.Run
 	var probe run.Probe
-	fs := flag.NewFlagSet("deploycheck run", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck run", stderr)
 	fs.StringVar(&c.Suite, "suite", "", "expectation directory, expect/<service> (required)")
 	fs.StringVar(&c.Target, "target", "", "target URL, http(s)://host[:port] (required)")
 	fs.StringVar(&c.HurlPath, "hurl", "hurl", "hurl executable")
@@ -176,6 +175,23 @@ var (
 // neutralize는 바깥에서 온 문구를 CI가 명령으로 읽지 않게 바꾼다. 줄 머리의 "::"는 ": :"가 된다.
 func neutralize(text string) string {
 	return lineCommand.ReplaceAllString(commandMarks.Replace(text), "$1: :")
+}
+
+// neutralWriter는 쓰기마다 neutralize를 거친다. flag 패키지가 오류 하나를 한 번에 쓰므로 나뉜 문구는 잇지 않는다.
+type neutralWriter struct{ w io.Writer }
+
+func (n neutralWriter) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(n.w, neutralize(string(p))); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+// newFlagSet은 하위 명령의 플래그를 만든다. 해석 오류에 인자가 그대로 들어가 neutralWriter로 쓴다.
+func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(neutralWriter{stderr})
+	return fs
 }
 
 // printError는 오류 문구에 PR, 설정 저장소, 대상, 클러스터에서 온 값이 섞일 수 있어 neutralize를 거쳐 쓴다.

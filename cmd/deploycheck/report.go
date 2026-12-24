@@ -14,8 +14,7 @@ const reportFile = "report.json"
 
 // reportCommand는 --out의 결과 파일을 report.json으로 모은다. 확인을 실행하지 않아 span을 남기지 않는다.
 func reportCommand(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("deploycheck report", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck report", stderr)
 	out := fs.String("out", "out", "directory with result.json and the other outputs")
 	requireCompare := fs.Bool("require-compare", false, "a pass without compare.json is undecidable")
 	parseErr := fs.Parse(args)

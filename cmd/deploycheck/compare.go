@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -20,8 +19,7 @@ const compareFile = "compare.json"
 func compareCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var c compare.Config
 	var cmd runrecord.Command
-	fs := flag.NewFlagSet("deploycheck compare", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck compare", stderr)
 	fs.StringVar(&c.Primary, "primary", "", "URL of the current version (required)")
 	fs.StringVar(&c.Secondary, "secondary", "", "URL of a second instance of the current version (required)")
 	fs.StringVar(&c.Candidate, "candidate", "", "URL of the new version (required)")
