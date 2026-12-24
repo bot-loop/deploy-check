@@ -15,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/bot-loop/deploy-check/internal/neutral"
 )
 
 // maxLine은 주소를 알리는 첫 줄의 상한이다.
@@ -129,6 +131,7 @@ func (p *process) stop(grace time.Duration) {
 		}
 	}
 	if err := errors.Join(p.out.Close(), os.RemoveAll(p.home)); err != nil {
-		log.Printf("clean up target: %v", err)
+		// 대상 프로그램이 HOME에 만든 파일 이름이 섞인다.
+		log.Printf("clean up target: %s", neutral.Text(err.Error()))
 	}
 }

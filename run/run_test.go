@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bot-loop/deploy-check/internal/neutral/neutraltest"
 )
 
 // fakeHurl은 버전을 답하고, 실행 때는 $report에 보고 폴더를 담아 body를 실행하는 셸 스크립트다.
@@ -205,6 +207,32 @@ func TestRunUsesFreshReportDir(t *testing.T) {
 			t.Fatalf("report dir remains: %s (%v)", dir, err)
 		}
 	}
+}
+
+// Hurl이 HOME에 만든 이름은 임시 폴더를 지우지 못한 오류에 그대로 들어간다.
+func TestRunNeutralizesCleanupLog(t *testing.T) {
+	tmp := t.TempDir()
+	hurl := fakeHurl(t, HurlVersion, `dir="$HOME/`+neutraltest.CommandText+`"
+mkdir "$dir" && : > "$dir/file" && chmod 500 "$dir"
+`+writeReport(t, "pass"))
+	t.Setenv("TMPDIR", tmp)
+	t.Cleanup(func() {
+		dirs, err := filepath.Glob(filepath.Join(tmp, "deploycheck-*", "home", "x *"))
+		if err != nil || len(dirs) != 1 {
+			t.Errorf("남은 폴더 = %q, err = %v", dirs, err)
+		}
+		for _, dir := range dirs {
+			_ = os.Chmod(dir, 0o700) //nolint:gosec // 임시 디렉터리를 지울 수 있게 되돌림
+		}
+	})
+	out := neutraltest.CaptureLog(t)
+	if res := runOK(t, config(hurl)); res.Verdict != Pass {
+		t.Errorf("result = %+v", res)
+	}
+	if !strings.Contains(out.String(), "remove temp dir: ") {
+		t.Errorf("log = %q", out)
+	}
+	neutraltest.Check(t, out.String())
 }
 
 func TestRunRejectsTarget(t *testing.T) {

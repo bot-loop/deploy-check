@@ -9,6 +9,7 @@ import (
 	"regexp"
 
 	"github.com/bot-loop/deploy-check/guard"
+	"github.com/bot-loop/deploy-check/internal/neutral"
 )
 
 var (
@@ -62,11 +63,11 @@ func guardCommand(ctx context.Context, args []string, stdout, stderr io.Writer) 
 
 	weakenings := guard.FindWeakenings(changes)
 	for _, c := range changes {
-		_, _ = fmt.Fprintf(stdout, "changed: %s\n", neutralize(fmt.Sprintf("%q", c.Path)))
+		_, _ = fmt.Fprintf(stdout, "changed: %s\n", neutral.Text(fmt.Sprintf("%q", c.Path)))
 	}
 	for _, w := range weakenings {
 		line := fmt.Sprintf("weakened: %s %q:%d before=%q after=%q", w.Kind, w.Path, w.Line, w.Before, w.After)
-		_, _ = fmt.Fprintln(stdout, neutralize(line))
+		_, _ = fmt.Fprintln(stdout, neutral.Text(line))
 	}
 	approver, approvalErr := guard.CheckApproval(ctx, client, *number, *head)
 	if *summary != "" {

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bot-loop/deploy-check/internal/neutral/neutraltest"
 )
 
 func env(mutation string) func(string) string {
@@ -131,6 +133,42 @@ func TestRunRejectsBadArguments(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if code, stdout, _ := runStopped("", args...); code != 2 || stdout != "" {
 				t.Errorf("code = %d, stdout = %q, want 2 and no server", code, stdout)
+			}
+		})
+	}
+}
+
+func TestRunNeutralizesErrors(t *testing.T) {
+	const command = neutraltest.CommandText
+	for name, tc := range map[string]struct {
+		code int
+		args []string
+	}{
+		"log path":     {1, []string{"--addr", "127.0.0.1:0", "--version", "v1", "--log", filepath.Join(t.TempDir(), command, "demo.log")}},
+		"unknown flag": {2, []string{"-" + command}},
+		"flag syntax":  {2, []string{"---" + command}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, stdout, stderr := runStopped("", tc.args...)
+			if code != tc.code || stdout != "" {
+				t.Errorf("code = %d, stdout = %q, want %d and no server", code, stdout, tc.code)
+			}
+			neutraltest.Check(t, stderr)
+		})
+	}
+	// %q로 쓰는 값은 줄바꿈이 이스케이프되고 "##["만 남는다.
+	for name, got := range map[string]func() (int, string, string){
+		"argument": func() (int, string, string) {
+			return runStopped("", "--addr", "127.0.0.1:0", "--version", "v1", "##[error]x")
+		},
+		"mutation": func() (int, string, string) {
+			return runStopped("##[error]x", "--addr", "127.0.0.1:0", "--version", "v1")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, _, stderr := got()
+			if code != 2 || !strings.Contains(stderr, "## [error]x") || strings.Contains(stderr, "##[") {
+				t.Errorf("code = %d, stderr = %q", code, stderr)
 			}
 		})
 	}

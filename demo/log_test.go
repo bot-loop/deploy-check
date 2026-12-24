@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/bot-loop/deploy-check/internal/neutral/neutraltest"
 )
 
 // logged는 요청을 보내고 늘어난 로그의 종류를 돌려준다.
@@ -66,6 +71,23 @@ func TestEveryOrderRejectionLogs(t *testing.T) {
 			t.Errorf("%q: kinds = %v", body, got)
 		}
 	}
+}
+
+// 로그 파일에 쓰지 못한 오류에는 --log의 경로가 들어간다.
+func TestEventLogErrorNeutralizesLog(t *testing.T) {
+	file, err := os.Create(filepath.Join(t.TempDir(), neutraltest.CommandText))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := neutraltest.CaptureLog(t)
+	send(t, NewHandler(Config{Version: "v2", Log: file}), requests["items"])
+	if !strings.Contains(out.String(), "write event log: ") {
+		t.Errorf("log = %q", out)
+	}
+	neutraltest.Check(t, out.String())
 }
 
 func TestParseLogKind(t *testing.T) {

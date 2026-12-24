@@ -17,6 +17,7 @@ import (
 
 	"github.com/bot-loop/deploy-check/demo"
 	"github.com/bot-loop/deploy-check/demo/pgstore"
+	"github.com/bot-loop/deploy-check/internal/neutral"
 )
 
 const (
@@ -48,15 +49,16 @@ func checkAddr(addr, podIP string) error {
 // run은 ctx가 끝날 때까지 서비스를 실행하고 종료 코드를 돌려준다.
 func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) (code int) {
 	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs.SetOutput(neutral.Writer{W: stderr})
 	addr := fs.String("addr", "", "listen address, 127.0.0.1:<port> or $POD_IP:<port> (required)")
 	version := fs.String("version", "", "value of the X-Demo-Version header (required)")
 	logPath := fs.String("log", "", "file to append JSON Lines event logs to")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
+	// 인자, 환경 변수, DB 서버에서 온 값이 오류 문구에 섞인다.
 	fail := func(code int, err error) int {
-		_, _ = fmt.Fprintf(stderr, "demo: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "demo: %s\n", neutral.Text(err.Error()))
 		return code
 	}
 	if fs.NArg() > 0 {
