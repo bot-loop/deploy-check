@@ -175,7 +175,7 @@ deploycheck job --service <이름> --version <버전> --image <이미지> --targ
 - 파일별 판정이 `pass`, `fail`, `undecidable` 밖이거나 전체·파일별 이유가 [이유 코드 표](docs/report-format.md) 밖이면 결과를 버리고 `job_result`. 이미지의 `deploycheck`가 더 새 버전이라 이유 코드가 늘었을 때도 같음
 - 수집이 끝나거나 취소되거나 실패하면 Job과 Pod을 지움. 삭제에 실패하면 판정은 그대로 두고 `cleanup_error`를 남기며 600초 뒤 TTL이 지움
 - 판정 불가 이유: `job_create`, `job_api`, `job_timeout`, `job_pod`, `job_result`, `version_mismatch`, `cancelled`
-- 시작할 때 지우는 이전 출력은 `run`과 같음. 플래그 해석 오류나 남는 인자로 끝나면 지우지 않음
+- 시작할 때 지우는 이전 출력은 `run`과 같음. 인자 오류로 끝나도 지움(`-h` 제외)
 - 종료 코드는 `run`과 같음
 
 ## 설정 저장소 push 처리
@@ -237,7 +237,7 @@ deploycheck db-sweep [--older-than 1h] [--dry-run]
 - `--timeout`은 30분 이하. 판정 불가 이유: `db_create`, `target_start`, `target_exit`과 `run`의 이유
 - DB 삭제에 실패하면 판정은 그대로 두고 `cleanup_error`에 DB 이름을 남김. `db-sweep`으로 지움
 - `db-sweep`은 1시간 이상 지난 실행 DB만 지우고 세션이 있는 DB는 `in_use`로 남김(`FORCE` 미사용). 종료 코드는 성공 0(`in_use` 포함), 인자 오류 2, 접속·삭제 실패 4
-- 시작할 때 지우는 이전 출력은 `run`과 같음. 플래그 해석 오류로 끝나면 지우지 않음
+- 시작할 때 지우는 이전 출력은 `run`과 같음. 인자 오류로 끝나도 지움(`-h` 제외). `--` 뒤의 `--out`은 프로그램의 인자라 지울 위치로 읽지 않음. `--`를 빠뜨리면 첫 남는 인자 앞의 `--out`만 읽음(플래그 해석 오류가 함께 있으면 마지막 `--out`)
 - 남은 실행 DB가 50개 이상이면 새로 만들지 않음
 
 템플릿 준비(superuser로 한 번). 비밀번호와 `pg_hba.conf`는 환경에 맞게 설정함
@@ -538,7 +538,7 @@ deploycheck summarize --notes out/notes.json --response <응답 JSON> \
 - `deploycheck notes`: GitHub의 `gfm` 렌더러에서 이스케이프한 멘션, URL, HTML은 글자로 남음. 제목의 `#12`, `GH-12`, `owner/repo#1`, 커밋 SHA(`owner/repo@<SHA>` 포함)는 백슬래시를 붙여도 이슈나 커밋 링크가 됨. PR 제목의 서식 문자(U+202E 등)는 거르지 않음. 메신저 화면에서 보이는 모양과 폭 없는 공백이 모든 화면에서 멘션을 막는지는 확인하지 않음
 - `deploycheck summarize`: 문장 검사, 요청 크기 제한, 저장 실패는 녹화 응답과 가짜 모델 단위 테스트로 확인함. 실행 파일은 이 저장소의 PR 3개 범위에서 `notes`, 요청 파일, 손으로 쓴 응답 검사를 이어 실행함. 실제 모델은 부르지 않았고 형식을 지키는 비율, 지워지는 문장의 비율, 문장 내용의 정확성은 확인하지 않음. 런타임 워커가 모델 키 외의 토큰을 갖지 않는지는 `bot-runtime`에서 확인해야 함
 - `deploycheck summarize`: PR 제목만으로 256KiB를 넘는 범위는 요청을 만들지 못하고 종료 코드 2. 실제 범위에서는 겪지 않음
-- 이전 출력 삭제: 인자 오류와 실패 뒤 재실행의 경우를 단위 테스트(가짜 Hurl, 가짜 Kubernetes API 서버, `isolated`는 가짜 실행기)로 확인함. `job`, `isolated`, `compare`, `suspects`, `notes`의 인자 오류 처리는 바꾸지 않아 플래그 해석 오류면 이전 출력이 남음
+- 이전 출력 삭제: 인자 오류와 실패 뒤 재실행의 경우를 단위 테스트(가짜 Hurl, 가짜 Kubernetes API 서버, `isolated`는 가짜 실행기)로 확인함. `compare`, `suspects`, `notes`는 플래그 해석 오류면 이전 출력이 남음
 - `deploycheck report`: 판정 합치기와 입력 거부는 단위 테스트로 확인함. 태그 `hurl` 테스트 `TestHurlExampleShape`가 Hurl 8.1.0, 데모 서비스 셋, 가짜 GitHub API로 만든 보고와 예시 JSON의 키와 타입을 대조함. 로그를 비교한 보고와 판정 불가 보고의 모양은 예시에 없음. 다음 단계 저장소가 이 형식을 읽는지는 읽는 쪽 코드가 없어 확인하지 않음
 - 상한 검사(#42): 요약 900KiB, 노트 링크 2,048바이트, 주문 수량 10,000, 생성 오류 뒤 Job 삭제는 단위 테스트로만 확인함. 실제 Actions 요약 표시와 실제 API 서버의 생성 시간 초과는 확인하지 않음. 생성 요청이 조회 뒤에 늦게 처리되면 Job이 남고 `activeDeadlineSeconds`와 TTL이 정리함
 - 로그 명령 무력화(#62): 임시 폴더 정리, 주문 저장소, 이벤트 로그, 데모 명령의 오류를 단위 테스트로 확인함. 실제 Actions 러너가 이 출력을 명령으로 읽지 않는지는 확인하지 않음. 신호 전송, 관리 접속 종료, 응답 쓰기의 오류는 운영체제 오류, 고정 문구, 소켓 주소만 담아 바꾸지 않음

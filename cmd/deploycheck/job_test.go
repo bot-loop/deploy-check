@@ -102,8 +102,7 @@ func TestJobCommandRejectsInput(t *testing.T) {
 			if got := invokeJob(args...); got.code != 2 || requests != 0 {
 				t.Errorf("code = %d, requests = %d, stderr = %q", got.code, requests, got.stderr)
 			}
-			// 위치 인자 오류는 run처럼 결과를 지우기 전에 끝난다.
-			if _, err := os.Stat(filepath.Join(out, "result.json")); !os.IsNotExist(err) && name != "extra" {
+			if _, err := os.Stat(filepath.Join(out, "result.json")); !os.IsNotExist(err) {
 				t.Errorf("이전 result.json이 남음: %v", err)
 			}
 		})

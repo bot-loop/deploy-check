@@ -70,6 +70,81 @@ func TestRunArgumentErrorsRemoveOutputs(t *testing.T) {
 	}
 }
 
+func TestJobArgumentErrorsRemoveOutputs(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	requests := 0
+	// 인자 오류만 빼면 Job을 만들 수 있는 인자라, 검사를 건너뛰면 요청이 생긴다.
+	valid := append(jobArgs(jobServer(t, &requests), "unused"), "--context", "c")
+	for name, args := range map[string]func(out string) []string{
+		"unknown_flag_before_out": func(out string) []string { return []string{"--nope", "--out", out} },
+		"unknown_flag_after_out":  func(out string) []string { return []string{"--out", out, "--nope"} },
+		"bad_value_before_out":    func(out string) []string { return []string{"--timeout", "x", "--out=" + out} },
+		"argument_before_out":     func(out string) []string { return []string{"extra", "--out", out} },
+		"argument_after_out":      func(out string) []string { return []string{"--out", out, "extra"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := t.TempDir()
+			leftovers(t, out)
+			if got := invokeJob(slices.Concat(valid, args(out))...); got.code != exitUsage || requests != 0 {
+				t.Errorf("code = %d, requests = %d, stderr = %q", got.code, requests, got.stderr)
+			}
+			assertRemoved(t, out, runOutputs...)
+		})
+	}
+}
+
+func TestIsolatedArgumentErrorsRemoveOutputs(t *testing.T) {
+	// 프로그램의 --out은 deploycheck의 플래그가 아니라 지우지 않는다.
+	program := t.TempDir()
+	leftovers(t, program)
+	getenv := func(k string) string { return testEnv[k] }
+	for name, args := range map[string]func(out string) []string{
+		"unknown_flag_before_out": func(out string) []string { return []string{"--nope", "--out", out} },
+		"unknown_flag_after_out":  func(out string) []string { return []string{"--out", out, "--nope"} },
+		"bad_value_before_out":    func(out string) []string { return []string{"--timeout", "x", "--out=" + out} },
+		"argument_before_out":     func(out string) []string { return []string{"extra", "--out", out} },
+		"argument_after_out":      func(out string) []string { return []string{"--out", out, "extra"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := t.TempDir()
+			leftovers(t, out)
+			var stdout, stderr bytes.Buffer
+			ran := false
+			runner := func(context.Context, isolate.Config) (run.Result, error) {
+				ran = true
+				return run.Result{}, nil
+			}
+			full := slices.Concat(isolatedArgs("unused"), args(out), []string{"--", "demo", "--out", program})
+			if code := isolateCommand(context.Background(), full, getenv, &stdout, &stderr, runner); code != exitUsage || ran {
+				t.Errorf("code = %d, ran = %t, stderr = %q", code, ran, stderr.String())
+			}
+			assertRemoved(t, out, runOutputs...)
+			assertRemoved(t, program)
+		})
+	}
+}
+
+// --를 빠뜨리면 프로그램의 --out이 아니라 deploycheck의 --out을 지운다.
+func TestIsolatedMissingSeparatorKeepsProgramOutputs(t *testing.T) {
+	out, program := t.TempDir(), t.TempDir()
+	leftovers(t, out)
+	leftovers(t, program)
+	if got := isolated(t, testEnv, isolatedArgs(out, "demo", "--out", program)...); got.code != exitUsage {
+		t.Errorf("code = %d, stderr = %q", got.code, got.stderr)
+	}
+	assertRemoved(t, out, runOutputs...)
+	assertRemoved(t, program)
+}
+
+func TestIsolatedUnknownFlagWithoutSeparatorRemovesOutputs(t *testing.T) {
+	out := t.TempDir()
+	leftovers(t, out)
+	if got := isolated(t, testEnv, "--nope", "--out", out); got.code != exitUsage {
+		t.Errorf("code = %d, stderr = %q", got.code, got.stderr)
+	}
+	assertRemoved(t, out, runOutputs...)
+}
+
 // 앞 파일을 지우지 못해도 뒤 파일을 지우고 오류를 모두 돌려준다.
 func TestRemoveOutputsContinuesAfterFailure(t *testing.T) {
 	dir := t.TempDir()
@@ -157,7 +232,9 @@ func TestHandleRemovesRemainingServices(t *testing.T) {
 
 // 지우지 못하면 인자 오류보다 앞선다.
 func TestArgumentErrorCannotRemove(t *testing.T) {
-	for command, name := range map[string]string{"run": "suspects.json", "report": "report.json"} {
+	for command, name := range map[string]string{
+		"run": "suspects.json", "job": "suspects.json", "isolated": "suspects.json", "report": "report.json",
+	} {
 		out := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(out, name, "keep"), 0o700); err != nil {
 			t.Fatal(err)
@@ -236,7 +313,7 @@ func TestHandleUnknownFlagAfterRequiredStops(t *testing.T) {
 }
 
 func TestHelpKeepsOutputs(t *testing.T) {
-	for _, command := range []string{"run", "report", "handle"} {
+	for _, command := range []string{"run", "job", "isolated", "report", "handle"} {
 		out := t.TempDir()
 		leftovers(t, out)
 		leftovers(t, filepath.Join(out, "demo"))

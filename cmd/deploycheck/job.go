@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"time"
@@ -31,18 +32,23 @@ func jobCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	contextName := fs.String("context", "", "kubeconfig context, required outside a cluster")
 	kubeconfig := fs.String("kubeconfig", "", "kubeconfig file")
 	out := fs.String("out", "out", "directory for result.json and spans.jsonl")
-	if err := fs.Parse(args); err != nil {
+	parseErr := fs.Parse(args)
+	if errors.Is(parseErr, flag.ErrHelp) {
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
 		printError(stderr, err.Error())
 		return code
 	}
+	// run처럼 인자를 보기 전에 지운다.
+	if err := removeRunOutputs(flagValue(fs, args, "out")); err != nil {
+		return fail(exitRecord, err)
+	}
+	if parseErr != nil {
+		return exitUsage
+	}
 	if fs.NArg() > 0 {
 		return fail(exitUsage, fmt.Errorf("unexpected argument %q", fs.Arg(0)))
-	}
-	if err := removeRunOutputs(*out); err != nil {
-		return fail(exitRecord, err)
 	}
 	if c.Service == "" || c.TargetVersion == "" || c.Image == "" || c.Target == "" {
 		return fail(exitUsage, errors.New("--service, --version, --image and --target are required\n"+usage))
