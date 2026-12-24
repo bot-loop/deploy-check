@@ -215,6 +215,35 @@ func TestRunCommandsRemovePreviousOutputs(t *testing.T) {
 	}
 }
 
+// 어느 파일을 지우지 못해도 나머지를 지우고 종료 코드 4로 끝난다.
+func TestCannotRemoveOneOutputRemovesRest(t *testing.T) {
+	for _, command := range []string{"run", "job", "isolated", "handle"} {
+		for _, blocked := range runOutputs {
+			t.Run(command+"/"+blocked, func(t *testing.T) {
+				out := t.TempDir()
+				dir, args := out, []string{command, "--out", out}
+				if command == "handle" {
+					dir, args = filepath.Join(out, "demo"), append(args, "--rules", "../../targets/testdata/rules.yaml")
+				}
+				leftovers(t, dir)
+				path := filepath.Join(dir, blocked)
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				// 비어 있지 않은 디렉터리는 지우지 못한다.
+				if err := os.MkdirAll(filepath.Join(path, "keep"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if code, _, stderr := runDispatch(args); code != exitRecord || !strings.Contains(stderr, path) {
+					t.Errorf("code = %d, stderr = %q", code, stderr)
+				}
+				rest := slices.DeleteFunc(slices.Clone(runOutputs), func(name string) bool { return name == blocked })
+				assertRemoved(t, dir, rest...)
+			})
+		}
+	}
+}
+
 // 한 서비스의 출력을 지우지 못해도 뒤 서비스의 이전 출력을 지운다.
 func TestHandleRemovesRemainingServices(t *testing.T) {
 	out := t.TempDir()
