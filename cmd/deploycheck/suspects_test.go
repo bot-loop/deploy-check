@@ -182,26 +182,42 @@ func TestSuspectsCommandUndecidable(t *testing.T) {
 	}
 }
 
-// 설계 문서 「#12 오류」 표의 종료 코드를 명령이 실제로 낸 값과 맞춘다.
-func TestSuspectsRefInvalidExitCodeMatchesDesign(t *testing.T) {
-	doc, err := os.ReadFile("../../docs/design/v0.2.md")
+func assertDoc(t *testing.T, path, text string) {
+	t.Helper()
+	doc, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(string(doc), text) {
+		t.Errorf("%s에 문구가 없음: %s", path, text)
+	}
+}
+
+// 설계 문서 「#12 오류」 표와 README 이유 표의 종료 코드를 명령이 실제로 낸 값과 맞춘다.
+func TestSuspectsRefInvalidExitCodeMatchesDocs(t *testing.T) {
+	const (
+		argumentDesign = "| `suspects` 명령의 `--from`, `--to`, `--to`가 없을 때 결과의 `target_version`이 커밋·태그 이름이 아님 | " +
+			"`suspects.json`을 남기지 않고 종료 코드 %d |"
+		argumentReadme = "`suspects` 명령의 `--from`, `--to`, `--to`가 없을 때 결과의 `target_version`이면 종료 코드 %d,"
+	)
 	digest := "sha256:" + strings.Repeat("a", 64)
 	for name, tc := range map[string]struct {
-		history bool // 이전 통과 버전을 spans.jsonl에서 찾음
-		code    int
-		row     string
+		history        bool // 이전 통과 버전을 spans.jsonl에서 찾음
+		args           []string
+		code           int
+		design, readme string
 	}{
-		"argument": {false, exitUsage, "| `suspects` 명령의 `--from`, `--to`, 결과의 `target_version`이 커밋·태그 이름이 아님 | " +
-			"`suspects.json`을 남기지 않고 종료 코드 %d |"},
-		"history": {true, exitUndecidable, "| `spans.jsonl`에서 찾은 이전 통과 버전이 커밋·태그 이름이 아님(다이제스트 등) | " +
-			"`suspects.json`에 `ref_invalid`, 종료 코드 %d |"},
+		"from": {false, []string{"--from", digest}, exitUsage, argumentDesign, argumentReadme},
+		"to":   {false, []string{"--to", digest}, exitUsage, argumentDesign, argumentReadme},
+		"history": {
+			true, nil, exitUndecidable,
+			"| `spans.jsonl`에서 찾은 이전 통과 버전이 커밋·태그 이름이 아님(다이제스트 등) | `suspects.json`에 `ref_invalid`, 종료 코드 %d |",
+			"`spans.jsonl`에서 찾은 이전 통과 버전이면 `suspects.json`에 남기고 종료 코드 %d |",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newSuspectsEnv(t)
-			args := []string{"--from", digest}
+			args := tc.args
 			if tc.history {
 				spans := filepath.Join(e.dir, "digest.jsonl")
 				line := `{"bot.deploy_check.service":"demo","bot.deploy_check.verdict":"pass","bot.deploy_check.kind":"expect",` +
@@ -222,11 +238,31 @@ func TestSuspectsRefInvalidExitCodeMatchesDesign(t *testing.T) {
 			} else if _, err := os.Stat(filepath.Join(e.out, suspectsFile)); !os.IsNotExist(err) {
 				t.Errorf("suspects.json: %v", err)
 			}
-			if row := fmt.Sprintf(tc.row, got.code); !strings.Contains(string(doc), row) {
-				t.Errorf("docs/design/v0.2.md에 행이 없음: %s", row)
-			}
+			assertDoc(t, "../../docs/design/v0.2.md", fmt.Sprintf(tc.design, got.code))
+			assertDoc(t, "../../README.md", fmt.Sprintf(tc.readme, got.code))
 		})
 	}
+
+	// 결과의 target_version이 다이제스트여도 --to를 주면 그 값으로 계산한다.
+	t.Run("result", func(t *testing.T) {
+		e := newSuspectsEnv(t)
+		body := `{"schema_version":1,"service":"demo","target_version":"` + digest + `","verdict":"fail"}`
+		if err := os.WriteFile(e.result, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.invoke(); got.code != exitUsage || e.requests != 0 {
+			t.Errorf("--to 없음: got = %+v, requests = %d", got, e.requests)
+		}
+		if _, err := os.Stat(filepath.Join(e.out, suspectsFile)); !os.IsNotExist(err) {
+			t.Errorf("suspects.json: %v", err)
+		}
+		if got := e.invoke("--to", "v2"); got.code != exitPass {
+			t.Fatalf("--to v2: got = %+v", got)
+		}
+		if r := e.report(t); r.TargetVersion != digest || r.To != "v2" || len(r.PullRequests) != 2 {
+			t.Errorf("report = %+v", r)
+		}
+	})
 }
 
 func TestSuspectsCommandInputErrors(t *testing.T) {

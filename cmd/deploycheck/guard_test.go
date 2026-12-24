@@ -148,6 +148,23 @@ func TestAppendFileMode(t *testing.T) {
 	}
 }
 
+// CI의 요약 파일에는 앞 단계가 쓴 내용이 있을 수 있다.
+func TestAppendFileKeepsContent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "summary.md")
+	if err := os.WriteFile(path, []byte("previous step\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{"a\n", "b\n"} {
+		if err := appendFile(path, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "previous step\na\nb\n" {
+		t.Errorf("data = %q, err = %v", data, err)
+	}
+}
+
 func TestGuardCommandNeutralizesWeakening(t *testing.T) {
 	const kept = "GET {{base_url}}/a\nHTTP 200\n[Asserts]\njsonpath \"$.a\" == 1\n"
 	head := guardRepoChange(t, "expect/demo/a.hurl", kept+"jsonpath \"$.b\" == \"##[error]x\"\n", kept)

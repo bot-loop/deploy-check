@@ -210,8 +210,10 @@ func failingJobServer(t *testing.T, failed string) string {
 	})
 }
 
-// 명령이 만든 처리기는 실패한 서비스의 관련 PR을 <out>의 이전 통과부터 계산해 저장한다.
-func TestHandleCommandSavesSuspects(t *testing.T) {
+// failedHandle은 passed가 통과한 기록이 있는 demo를 image로 배포해 확인이 실패한 handle의 출력과 suspects.json을 돌려준다.
+// image는 kustomize images 항목에서 name 뒤의 필드다.
+func failedHandle(t *testing.T, passed, image string) (*handleEnv, call, suspects.Report) {
+	t.Helper()
 	e := newHandleEnv(t)
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -220,20 +222,20 @@ func TestHandleCommandSavesSuspects(t *testing.T) {
 		case strings.Contains(r.URL.Path, "orders"):
 			_, _ = fmt.Fprint(w, "image: {tag: v1}\n")
 		default:
-			tag := "v2"
+			fields := image
 			if strings.HasPrefix(r.URL.Query().Get("ref"), "a") {
-				tag = "v1"
+				fields = "newTag: v1"
 			}
-			_, _ = fmt.Fprintf(w, "images:\n- {name: ghcr.io/example/demo, newTag: %s}\n", tag)
+			_, _ = fmt.Fprintf(w, "images:\n- {name: ghcr.io/example/demo, %s}\n", fields)
 		}
 	}))
 	t.Cleanup(gh.Close)
 	e.env["GITHUB_API_URL"] = gh.URL
-	// v1이 통과한 기록만 남긴다. handle은 result.json을 지우고 spans.jsonl은 둔다.
+	// 통과한 기록만 남긴다. handle은 result.json을 지우고 spans.jsonl은 둔다.
 	if err := save(filepath.Join(e.out, "demo"), runrecord.Run{
-		BotVersion: "0.2.0", Trigger: "bot", DataScope: "internal", TargetVersion: "v1",
+		BotVersion: "0.2.0", Trigger: "bot", DataScope: "internal", TargetVersion: passed,
 		Result: run.Result{
-			SchemaVersion: 1, Service: "demo", TargetVersion: "v1", Verdict: run.Pass,
+			SchemaVersion: 1, Service: "demo", TargetVersion: passed, Verdict: run.Pass,
 			SuiteDigest: "sha256:0", ExpectedSource: "human",
 		},
 	}); err != nil {
@@ -242,9 +244,6 @@ func TestHandleCommandSavesSuspects(t *testing.T) {
 
 	got := e.invoke("--rules", "../../deploy/targets.example.yaml",
 		"--kubeconfig", failingJobServer(t, "items.hurl"))
-	if got.code != exitFail {
-		t.Fatalf("got = %+v", got)
-	}
 	data, err := os.ReadFile(filepath.Join(e.out, "demo", suspectsFile))
 	if err != nil {
 		t.Fatalf("%v\n%+v", err, got)
@@ -253,10 +252,45 @@ func TestHandleCommandSavesSuspects(t *testing.T) {
 	if err := json.Unmarshal(data, &report); err != nil {
 		t.Fatal(err)
 	}
+	return e, got, report
+}
+
+// 명령이 만든 처리기는 실패한 서비스의 관련 PR을 <out>의 이전 통과부터 계산해 저장한다.
+func TestHandleCommandSavesSuspects(t *testing.T) {
+	_, got, report := failedHandle(t, "v1", "newTag: v2")
+	if got.code != exitFail {
+		t.Fatalf("got = %+v", got)
+	}
 	if report.Reason != "" || report.From != "v1" || report.To != "v2" || len(report.PullRequests) != 2 ||
 		report.PullRequests[0].Number != 9 {
-		t.Errorf("report = %s", data)
+		t.Errorf("report = %+v", report)
 	}
+}
+
+// 다이제스트 버전은 suspects.json에 ref_invalid로 남고 확인의 판정과 종료 코드를 바꾸지 않는다.
+func TestHandleRefInvalidMatchesDesign(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	for name, tc := range map[string]struct{ from, to, image string }{
+		"deployed":      {"v1", digest, "digest: '" + digest + "'"},
+		"previous_pass": {digest, "v2", "newTag: v2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, got, report := failedHandle(t, tc.from, tc.image)
+			if got.code != exitFail || !strings.Contains(got.stdout, "service: demo\nverdict: fail") {
+				t.Errorf("got = %+v", got)
+			}
+			if report.Reason != run.RefInvalid || report.From != tc.from || report.To != tc.to || len(report.PullRequests) != 0 {
+				t.Errorf("report = %+v", report)
+			}
+			var res run.Result
+			if err := json.Unmarshal([]byte(readResult(t, filepath.Join(e.out, "demo"))), &res); err != nil ||
+				res.Verdict != run.Fail || res.TargetVersion != tc.to {
+				t.Errorf("result = %+v, err = %v", res, err)
+			}
+		})
+	}
+	assertDoc(t, "../../docs/design/v0.2.md", "| `handle`의 버전이 커밋·태그 이름이 아님(다이제스트 버전) | "+
+		"`suspects.json`에 `ref_invalid`. 확인의 판정과 종료 코드는 그대로 |")
 }
 
 func TestReportExitCode(t *testing.T) {
