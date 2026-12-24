@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +40,9 @@ var stuckReasons = map[string]bool{
 	"InvalidImageName":           true,
 	"CreateContainerConfigError": true,
 }
+
+// exitCodes는 허용하는 판정과 그 판정으로 끝난 컨테이너의 종료 코드다.
+var exitCodes = map[run.Verdict]int32{run.Pass: 0, run.Fail: 1, run.Undecidable: 3}
 
 // Runner는 확인 Job을 만들고 결과를 모은다.
 type Runner struct {
@@ -246,7 +250,7 @@ func (r Runner) wait(ctx context.Context, j *batchv1.Job) (state, *failure) {
 	}
 }
 
-// collect는 Job이 끝나기를 기다려 Pod의 결과 줄을 읽고 요청·종료 코드와 대조한다.
+// collect는 Job이 끝나기를 기다려 Pod의 결과 줄을 읽고 요청·종료 코드·허용 값과 대조한다.
 func (r Runner) collect(ctx context.Context, c Config, j *batchv1.Job) (run.Result, *failure) {
 	s, f := r.wait(ctx, j)
 	if f != nil {
@@ -279,12 +283,31 @@ func (r Runner) collect(ctx context.Context, c Config, j *batchv1.Job) (run.Resu
 	if res.Verdict == run.Pass && !res.VersionChecked {
 		return run.Result{}, &failure{run.JobResult, "통과 결과에 버전 확인이 없음"}
 	}
-	codes := map[run.Verdict]int32{run.Pass: 0, run.Fail: 1, run.Undecidable: 3}
-	if code, ok := codes[res.Verdict]; !ok || code != terminated.ExitCode {
+	if code, ok := exitCodes[res.Verdict]; !ok || code != terminated.ExitCode {
 		return run.Result{}, &failure{run.JobResult,
 			fmt.Sprintf("종료 코드 %d와 판정 %q가 어긋남", terminated.ExitCode, res.Verdict)}
 	}
+	if err := checkValues(res); err != nil {
+		return run.Result{}, &failure{run.JobResult, err.Error()}
+	}
 	return res, nil
+}
+
+// checkValues는 파일별 판정과 모든 이유가 정해진 값인지 본다. 오류는 result.json에 남으므로 로그의 값을 싣지 않는다.
+func checkValues(res run.Result) error {
+	reasons := append(run.Reasons(), "")
+	if !slices.Contains(reasons, res.Reason) {
+		return errors.New("전체 이유가 정해진 값이 아님")
+	}
+	for i, f := range res.Files {
+		if _, ok := exitCodes[f.Verdict]; !ok {
+			return fmt.Errorf("%d번째 파일의 판정이 정해진 값이 아님", i+1)
+		}
+		if !slices.Contains(reasons, f.Reason) {
+			return fmt.Errorf("%d번째 파일의 이유가 정해진 값이 아님", i+1)
+		}
+	}
+	return nil
 }
 
 // log는 Pod 로그를 상한보다 1바이트 더 읽어 돌려준다.
