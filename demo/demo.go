@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/bot-loop/deploy-check/internal/neutral"
 )
 
 const (
@@ -179,7 +181,8 @@ func (s service) listOrders(w http.ResponseWriter, r *http.Request) {
 
 // storeError는 저장소 오류를 로그에만 남긴다. 응답에는 접속 정보가 섞일 수 있는 원문을 싣지 않는다.
 func (s service) storeError(w http.ResponseWriter, r *http.Request, err error) {
-	log.Printf("order store: %v", err)
+	// DB 서버가 보낸 문구가 섞인다.
+	log.Printf("order store: %s", neutral.Text(err.Error()))
 	s.respond(w, r, "", http.StatusInternalServerError, errorBody("store_unavailable"))
 }
 

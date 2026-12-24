@@ -5,7 +5,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/bot-loop/deploy-check/internal/neutral/neutraltest"
 )
 
 type memoryStore struct {
@@ -47,6 +50,19 @@ func TestOrderStoreError(t *testing.T) {
 			t.Errorf("%s: status = %d", r.method, got.status)
 		}
 		assertBody(t, got.body, map[string]any{"error": "store_unavailable"})
+	}
+}
+
+// 저장소 오류에는 DB 서버가 보낸 문구가 들어간다.
+func TestOrderStoreErrorNeutralizesLog(t *testing.T) {
+	h := NewHandler(Config{Version: "v1", Orders: &memoryStore{err: errors.New(neutraltest.CommandText)}})
+	for _, r := range []request{requests["order"], listRequest} {
+		out := neutraltest.CaptureLog(t)
+		send(t, h, r)
+		if !strings.Contains(out.String(), "order store: ") {
+			t.Errorf("%s: log = %q", r.method, out)
+		}
+		neutraltest.Check(t, out.String())
 	}
 }
 

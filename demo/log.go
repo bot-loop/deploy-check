@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bot-loop/deploy-check/internal/neutral"
 )
 
 // LogKind는 데모 서비스가 쓰는 로그의 종류다.
@@ -60,6 +62,7 @@ func (l *logger) write(kind LogKind) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if err := json.NewEncoder(l.w).Encode(line); err != nil {
-		log.Printf("write event log: %v", err)
+		// 로그 파일의 경로가 섞인다.
+		log.Printf("write event log: %s", neutral.Text(err.Error()))
 	}
 }

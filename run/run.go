@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bot-loop/deploy-check/internal/neutral"
 	"github.com/bot-loop/deploy-check/runid"
 	"github.com/bot-loop/deploy-check/suite"
 )
@@ -71,7 +72,8 @@ func Run(ctx context.Context, c Config) (Result, error) {
 	}
 	defer func() {
 		if err := os.RemoveAll(tmp); err != nil {
-			log.Printf("remove temp dir: %v", err)
+			// TMPDIR 값과 Hurl이 만든 파일 이름이 섞인다.
+			log.Printf("remove temp dir: %s", neutral.Text(err.Error()))
 		}
 	}()
 	// 자식은 Suite에서 실행되므로 경로를 절대 경로로 넘긴다.

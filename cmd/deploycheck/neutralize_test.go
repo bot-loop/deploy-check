@@ -5,62 +5,30 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
-	"unicode"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/bot-loop/deploy-check/deployverify"
+	"github.com/bot-loop/deploy-check/internal/neutral/neutraltest"
 	"github.com/bot-loop/deploy-check/isolate"
 	"github.com/bot-loop/deploy-check/run"
 	"github.com/bot-loop/deploy-check/runid"
 	"github.com/bot-loop/deploy-check/suspects"
 )
 
-// commandText는 "##["와 줄바꿈 뒤 "::"가 든 문구다. 파일 이름으로도 쓴다.
-const commandText = "x ##[error]a\n::error::b"
+const commandText = neutraltest.CommandText
 
-// checkNeutralized는 러너처럼 줄을 나눠 명령으로 읽힐 줄이 없는지, 두 문구가 바뀐 채 남았는지 본다.
 func checkNeutralized(t *testing.T, output string) {
 	t.Helper()
-	for _, line := range regexp.MustCompile(`\r\n|\r|\n`).Split(output, -1) {
-		if strings.Contains(line, "##[") || strings.HasPrefix(strings.TrimLeftFunc(line, unicode.IsSpace), "::") {
-			t.Errorf("명령으로 읽히는 줄 %q\n출력 = %q", line, output)
-		}
-	}
-	if !strings.Contains(output, "x ## [error]a\n: :error::b") {
-		t.Errorf("바뀐 문구가 없음: 출력 = %q", output)
-	}
-}
-
-func TestNeutralize(t *testing.T) {
-	for in, want := range map[string]string{
-		"plain\ntext":             "plain\ntext",
-		"a ##[error]b":            "a ## [error]b",
-		"::error::a":              ": :error::a",
-		"a\n::error::b":           "a\n: :error::b",
-		"a\r::error::b":           "a\n: :error::b",
-		"a\r\n::error::b":         "a\n: :error::b",
-		"a\n\n::error::b":         "a\n\n: :error::b",
-		"a\n \t::error::b":        "a\n \t: :error::b",
-		"a\n\v\f::error::b":       "a\n\v\f: :error::b",
-		"a\n\u0085\u00a0::b::":    "a\n\u0085\u00a0: :b::",
-		"a\n\u2028\u3000::b::":    "a\n\u2028\u3000: :b::",
-		"::a::\n::b::":            ": :a::\n: :b::",
-		"std::string, [::1]:8080": "std::string, [::1]:8080",
-	} {
-		if got := neutralize(in); got != want {
-			t.Errorf("neutralize(%q) = %q, want %q", in, got, want)
-		}
-	}
+	neutraltest.Check(t, output)
 }
 
 func TestCommandsNeutralizeErrors(t *testing.T) {
@@ -140,23 +108,6 @@ func TestCommandsNeutralizeFlagErrors(t *testing.T) {
 				checkNeutralized(t, stderr)
 			})
 		}
-	}
-}
-
-func TestNeutralWriter(t *testing.T) {
-	var out bytes.Buffer
-	if n, err := (neutralWriter{&out}).Write([]byte(commandText)); n != len(commandText) || err != nil {
-		t.Errorf("n = %d, err = %v", n, err)
-	}
-	checkNeutralized(t, out.String())
-
-	r, w := io.Pipe()
-	want := errors.New("closed")
-	if err := r.CloseWithError(want); err != nil {
-		t.Fatal(err)
-	}
-	if n, err := (neutralWriter{w}).Write([]byte("x")); n != 0 || !errors.Is(err, want) {
-		t.Errorf("n = %d, err = %v", n, err)
 	}
 }
 

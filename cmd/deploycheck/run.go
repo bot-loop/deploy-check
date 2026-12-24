@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/bot-loop/deploy-check/internal/neutral"
 	"github.com/bot-loop/deploy-check/job"
 	"github.com/bot-loop/deploy-check/run"
 	"github.com/bot-loop/deploy-check/runid"
@@ -150,7 +150,7 @@ func printResult(w io.Writer, res run.Result) {
 	printQuoted(w, "  ", res.Detail)
 	for _, f := range res.Files {
 		_, _ = fmt.Fprintf(w, "%s: %s%s (requests %d, asserts %d)\n",
-			neutralize(suite.QuotePath(f.Name)), neutralize(string(f.Verdict)), reasonSuffix(f.Reason), f.Requests, f.Asserts)
+			neutral.Text(suite.QuotePath(f.Name)), neutral.Text(string(f.Verdict)), reasonSuffix(f.Reason), f.Requests, f.Asserts)
 		for _, failure := range f.Failures {
 			_, _ = fmt.Fprintf(w, "  request %d, line %d\n", failure.Request, failure.Line)
 			printQuoted(w, "    ", failure.Message)
@@ -158,50 +158,29 @@ func printResult(w io.Writer, res run.Result) {
 	}
 }
 
-// reasonSuffix의 이유는 Pod 로그나 result.json에서 읽은 값일 수 있어 neutralize를 거친다.
+// reasonSuffix의 이유는 Pod 로그나 result.json에서 읽은 값일 수 있어 neutral.Text를 거친다.
 func reasonSuffix(r run.Reason) string {
 	if r == "" {
 		return ""
 	}
-	return " (" + neutralize(string(r)) + ")"
+	return " (" + neutral.Text(string(r)) + ")"
 }
 
-// 러너는 CR도 줄 끝으로 읽고, "##["는 줄 어디에서나, "::"는 앞 공백을 뗀 줄 머리에서만 명령으로 읽는다.
-var (
-	commandMarks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "##[", "## [")
-	lineCommand  = regexp.MustCompile(`(?m)^([\s\v\x{85}\p{Z}]*)::`)
-)
-
-// neutralize는 바깥에서 온 문구를 CI가 명령으로 읽지 않게 바꾼다. 줄 머리의 "::"는 ": :"가 된다.
-func neutralize(text string) string {
-	return lineCommand.ReplaceAllString(commandMarks.Replace(text), "$1: :")
-}
-
-// neutralWriter는 쓰기마다 neutralize를 거친다. flag 패키지가 오류 하나를 한 번에 쓰므로 나뉜 문구는 잇지 않는다.
-type neutralWriter struct{ w io.Writer }
-
-func (n neutralWriter) Write(p []byte) (int, error) {
-	if _, err := io.WriteString(n.w, neutralize(string(p))); err != nil {
-		return 0, err
-	}
-	return len(p), nil
-}
-
-// newFlagSet은 하위 명령의 플래그를 만든다. 해석 오류에 인자가 그대로 들어가 neutralWriter로 쓴다.
+// newFlagSet은 하위 명령의 플래그를 만든다. 해석 오류에 인자가 그대로 들어가 neutral.Writer로 쓴다.
 func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(neutralWriter{stderr})
+	fs.SetOutput(neutral.Writer{W: stderr})
 	return fs
 }
 
-// printError는 오류 문구에 PR, 설정 저장소, 대상, 클러스터에서 온 값이 섞일 수 있어 neutralize를 거쳐 쓴다.
+// printError는 오류 문구에 PR, 설정 저장소, 대상, 클러스터에서 온 값이 섞일 수 있어 neutral.Text를 거쳐 쓴다.
 func printError(w io.Writer, text string) {
-	_, _ = fmt.Fprintf(w, "deploycheck: %s\n", neutralize(text))
+	_, _ = fmt.Fprintf(w, "deploycheck: %s\n", neutral.Text(text))
 }
 
 // printQuoted는 대상 응답이 섞인 문구를 CI가 명령으로 읽지 않게 줄마다 "| "를 붙여 쓴다.
 func printQuoted(w io.Writer, indent, text string) {
-	if text = strings.TrimRight(commandMarks.Replace(text), "\n"); text == "" {
+	if text = strings.TrimRight(neutral.Marks(text), "\n"); text == "" {
 		return
 	}
 	for _, line := range strings.Split(text, "\n") {

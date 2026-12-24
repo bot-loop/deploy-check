@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bot-loop/deploy-check/internal/neutral/neutraltest"
 	"github.com/bot-loop/deploy-check/run"
 	"github.com/bot-loop/deploy-check/rundb"
 	"github.com/bot-loop/deploy-check/runid"
@@ -38,6 +39,10 @@ func fakeTarget(mode string, args []string) int {
 	switch mode {
 	case "env":
 		if err := os.WriteFile(args[0], []byte(strings.Join(os.Environ(), "\n")), 0o600); err != nil {
+			return 1
+		}
+	case "undeletable":
+		if err := fillUndeletable(filepath.Join(os.Getenv("HOME"), neutraltest.CommandText)); err != nil {
 			return 1
 		}
 	case "exit":
@@ -74,6 +79,17 @@ func fakeTarget(mode string, args []string) int {
 	}
 	<-term
 	return 0
+}
+
+// fillUndeletable은 안의 파일을 지울 수 없는 디렉터리를 만든다.
+func fillUndeletable(dir string) error {
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(dir, 0o500) //nolint:gosec // 디렉터리는 실행 권한이 있어야 읽힘
 }
 
 const passReport = `[{"filename":"./smoke.hurl","success":true,"entries":[{"index":1,"asserts":[{"success":true,"line":2}]},{"index":2,"asserts":[{"success":true,"line":5}]}]}]`
@@ -291,6 +307,30 @@ func TestIsolateKillsTargetIgnoringSignal(t *testing.T) {
 	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
 		t.Errorf("target %d still runs: %v", pid, err)
 	}
+}
+
+// 대상 프로그램이 HOME에 만든 이름은 임시 폴더를 지우지 못한 오류에 그대로 들어간다.
+func TestIsolateNeutralizesCleanupLog(t *testing.T) {
+	tmp := t.TempDir()
+	hurl := fakeHurl(t, "")
+	t.Setenv("TMPDIR", tmp)
+	t.Cleanup(func() {
+		dirs, err := filepath.Glob(filepath.Join(tmp, "deploycheck-home-*", "x *"))
+		if err != nil || len(dirs) != 1 {
+			t.Errorf("남은 폴더 = %q, err = %v", dirs, err)
+		}
+		for _, dir := range dirs {
+			_ = os.Chmod(dir, 0o700) //nolint:gosec // 임시 디렉터리를 지울 수 있게 되돌림
+		}
+	})
+	out := neutraltest.CaptureLog(t)
+	if res := execute(t, &database{}, config(hurl, "undeletable")); res.Verdict != run.Pass {
+		t.Errorf("result = %+v", res)
+	}
+	if !strings.Contains(out.String(), "clean up target: ") {
+		t.Errorf("log = %q", out)
+	}
+	neutraltest.Check(t, out.String())
 }
 
 func TestIsolateDropsAfterCancel(t *testing.T) {
