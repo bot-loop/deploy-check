@@ -25,8 +25,7 @@ func (f eventFile) Load(context.Context, string) ([]byte, error) { return os.Rea
 // handleCommand는 기록해 둔 task.v1과 push 이벤트를 처리기로 재생한다. 네트워크 포트를 열지 않는다.
 func handleCommand(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	var h deployverify.Handler
-	fs := flag.NewFlagSet("deploycheck handle", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck handle", stderr)
 	taskPath := fs.String("task", "", "task.v1 JSON file (required)")
 	event := fs.String("event", "", "push event JSON file (required)")
 	rules := fs.String("rules", "", "rules YAML file (required)")

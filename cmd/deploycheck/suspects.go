@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -42,8 +41,7 @@ func githubClient(getenv func(string) string) (*ghapi.Client, string, error) {
 func suspectsCommand(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
 	var q suspects.Query
 	var cmd runrecord.Command
-	fs := flag.NewFlagSet("deploycheck suspects", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck suspects", stderr)
 	result := fs.String("result", "", "result.json of the failed check (required)")
 	fs.StringVar(&q.Repository, "repo", "", "source repository, owner/name (required)")
 	fs.StringVar(&q.From, "from", "", "last good ref, default: last pass in --spans")

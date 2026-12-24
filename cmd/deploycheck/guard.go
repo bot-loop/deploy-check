@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -19,8 +18,7 @@ var (
 
 // guardCommand는 현재 폴더의 git 저장소에서 expect-guard를 실행한다.
 func guardCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("deploycheck expect-guard", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck expect-guard", stderr)
 	repo := fs.String("repo", "", "owner/repository (required)")
 	number := fs.Int("pr", 0, "pull request number (required)")
 	head := fs.String("head", "", "head commit SHA to check (required)")

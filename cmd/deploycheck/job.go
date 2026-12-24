@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"time"
@@ -16,8 +15,7 @@ import (
 
 func jobCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var c job.Config
-	fs := flag.NewFlagSet("deploycheck job", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck job", stderr)
 	fs.StringVar(&c.Service, "service", "", "service name, the expectation directory in the image (required)")
 	fs.StringVar(&c.TargetVersion, "version", "", "version deployed at the target (required)")
 	fs.StringVar(&c.Image, "image", "", "image with deploycheck, hurl and expectations (required)")

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"slices"
@@ -28,8 +27,7 @@ func isolateCommand(ctx context.Context, args []string, getenv func(string) stri
 ) int {
 	var c isolate.Config
 	var rec runrecord.Run
-	fs := flag.NewFlagSet("deploycheck isolated", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck isolated", stderr)
 	fs.StringVar(&c.Run.Suite, "suite", "", "expectation directory, expect/<service> (required)")
 	fs.StringVar(&c.Template, "db-template", "", "template database to clone (required)")
 	fs.StringVar(&c.Run.HurlPath, "hurl", "hurl", "hurl executable")

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -19,8 +18,7 @@ func mutateCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 }
 
 func measureCommand(ctx context.Context, args []string, stdout, stderr io.Writer, r mutate.Runner) int {
-	fs := flag.NewFlagSet("deploycheck mutate", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck mutate", stderr)
 	suite := fs.String("suite", "", "expectation directory for the demo service (required)")
 	out := fs.String("out", "", "measurement document to write (required)")
 	note := fs.String("note", "", "state of the expectations, written into the document (required)")

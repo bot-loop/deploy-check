@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"time"
@@ -12,8 +11,7 @@ import (
 )
 
 func dbSweepCommand(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("deploycheck db-sweep", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	fs := newFlagSet("deploycheck db-sweep", stderr)
 	olderThan := fs.Duration("older-than", time.Hour, "drop run databases older than this, at least 1h")
 	dryRun := fs.Bool("dry-run", false, "list what would be dropped")
 	if err := fs.Parse(args); err != nil {
