@@ -3,6 +3,7 @@ package runrecord
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -132,6 +133,14 @@ func TestSpanStatus(t *testing.T) {
 	}
 }
 
+func TestSpanUsesCallerTargetVersion(t *testing.T) {
+	r := valid()
+	r.Result.TargetVersion = "v1"
+	if s := span(t, r); s[targetVersion] != "v2" || s[record.TaskKey] != "demo@v2" {
+		t.Errorf("span = %v", s)
+	}
+}
+
 func TestSpanInvalid(t *testing.T) {
 	for name, tc := range map[string]struct {
 		mutate func(*Run)
@@ -147,6 +156,7 @@ func TestSpanInvalid(t *testing.T) {
 		"no_suite_digest":    {func(r *Run) { r.Result.SuiteDigest = "" }, record.RuleVersion},
 		"no_service":         {func(r *Run) { r.Result.Service = "" }, "bot.deploy_check.service"},
 		"no_verdict":         {func(r *Run) { r.Result.Verdict = "" }, "bot.deploy_check.verdict"},
+		"bad_source":         {func(r *Run) { r.Result.ExpectedSource = "model" }, record.ExpectedSource},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := valid()
@@ -285,15 +295,91 @@ func TestSpanJobReasonWithoutSuite(t *testing.T) {
 	}
 }
 
-// Attributes는 런타임이 채우는 필수 속성 여섯 개를 넣지 않는다.
-func TestAttributesLeavesRequiredToCaller(t *testing.T) {
-	s := Attributes(run.Result{Service: "demo", TargetVersion: "v2", Verdict: run.Pass, SuiteDigest: "sha256:0"})
-	for _, k := range []string{record.BotID, record.BotVersion, record.Trigger, record.TaskKey, record.ExecutionStatus, record.DataScope} {
-		if _, ok := s[k]; ok {
-			t.Errorf("%s가 있음", k)
-		}
+// runtimeResult는 런타임 워커의 처리기가 Job에서 받는 결과다.
+func runtimeResult() run.Result {
+	r := valid()
+	r.Result.TargetVersion = r.TargetVersion
+	return r.Result
+}
+
+// Attributes는 런타임이 채우는 속성을 넣지 않는다. 그 값을 더해 JSON으로 옮긴 기록은 Validate를 통과한다.
+func TestAttributesWithRuntimeValues(t *testing.T) {
+	res := runtimeResult()
+	s, err := Attributes(res)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if s["bot.deploy_check.service"] != "demo" || s["bot.deploy_check.target_version"] != "v2" || s[record.RuleVersion] != "sha256:0" {
+	want := record.Span{
+		record.ExpectedSource:              "human",
+		record.RuleVersion:                 "sha256:abc",
+		"bot.deploy_check.service":         "demo",
+		"bot.deploy_check.target_version":  "v2",
+		"bot.deploy_check.verdict":         "pass",
+		"bot.deploy_check.kind":            "expect",
+		"bot.deploy_check.version_checked": false,
+	}
+	if !maps.Equal(s, want) {
+		t.Fatalf("attributes = %v, want %v", s, want)
+	}
+
+	data, err := json.Marshal(record.Run{Attrs: s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := record.DecodeRun(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := got.Attrs.Validate(nil); err == nil {
+		t.Fatal("필수 속성 없이 Validate를 통과함")
+	}
+	maps.Copy(got.Attrs, record.Span{
+		record.BotID: "deploy-verify", record.BotVersion: "sha256:def", record.Trigger: "bot", record.TaskKey: "task-1",
+		record.ExecutionStatus: "success", record.DataScope: "internal", record.LatencyMs: 2000,
+	})
+	got.Start, got.End = res.StartedAt, res.FinishedAt
+	if err := got.Validate(nil); err != nil {
+		t.Fatalf("Validate 실패: %v", err)
+	}
+}
+
+func TestAttributesInvalid(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mutate func(*run.Result)
+		want   string
+	}{
+		"no_service":          {func(r *run.Result) { r.Service = "" }, service},
+		"no_target_version":   {func(r *run.Result) { r.TargetVersion = "" }, targetVersion},
+		"no_expected_source":  {func(r *run.Result) { r.ExpectedSource = "" }, record.ExpectedSource},
+		"bad_expected_source": {func(r *run.Result) { r.ExpectedSource = "model" }, record.ExpectedSource},
+		"no_suite_digest":     {func(r *run.Result) { r.SuiteDigest = "" }, record.RuleVersion},
+		"no_verdict":          {func(r *run.Result) { r.Verdict = "" }, verdict},
+		"bad_verdict":         {func(r *run.Result) { r.Verdict = "skipped" }, record.ExecutionStatus},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := runtimeResult()
+			tc.mutate(&res)
+			s, err := Attributes(res)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q 포함", err, tc.want)
+			}
+			if s != nil {
+				t.Errorf("실패했는데 속성이 있음: %v", s)
+			}
+		})
+	}
+}
+
+// 판정 불가는 전용 속성에 남는다.
+func TestAttributesUndecidable(t *testing.T) {
+	res := runtimeResult()
+	res.Verdict, res.Reason = run.Undecidable, run.JobTimeout
+	res.ExpectedSource, res.SuiteDigest = "", ""
+	s, err := Attributes(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s[verdict] != "undecidable" || s[reason] != "job_timeout" {
 		t.Errorf("attributes = %v", s)
 	}
 }

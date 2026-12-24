@@ -69,10 +69,36 @@ func CheckCaller(botVersion, trigger, dataScope string) error {
 	return errors.Join(errs...)
 }
 
-// Attributes는 res에서 나오는 배포 확인 전용 속성을 돌려준다. record.Span의 필수 속성 여섯 개는 넣지 않는다.
+// runtimeKeys는 bot-runtime이 실행마다 채우는 속성이다. 필수 속성 여섯 개와 워크플로의 실행 시간.
+var runtimeKeys = []string{
+	record.BotID, record.BotVersion, record.Trigger, record.TaskKey, record.ExecutionStatus, record.DataScope,
+	record.LatencyMs,
+}
+
+// Attributes는 런타임 워커의 처리기가 실행 기록에 더할 배포 확인 전용 속성을 돌려준다. runtimeKeys는 넣지 않는다.
+// Span과 같은 검사를 하고, 하나라도 어긋나면 속성 없이 오류를 돌려준다. 처리기는 이 오류로 실행을 실패시켜야 한다.
+//
+// 런타임은 처리기가 bot.execution_status를 남기지 않으면 success로 채운다. 판정 불가는 처리기가 따로 남겨야 한다.
+func Attributes(res run.Result) (record.Span, error) {
+	// 런타임이 채울 값은 이 자리에서 알 수 없어 검사를 통과하는 값을 넣고 뺀다.
+	s, err := Span(Run{
+		BotVersion: "runtime", Trigger: "bot", DataScope: "internal", TargetVersion: res.TargetVersion, Result: res,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range runtimeKeys {
+		delete(s, k)
+	}
+	return s, nil
+}
+
+// Span은 r을 record.Span으로 만들고 검사한다. 하나라도 어긋나면 span 없이 오류를 돌려준다.
 // 응답 값이 섞일 수 있는 실패 문구, detail, 대상 주소는 넣지 않는다.
-func Attributes(res run.Result) record.Span {
+func Span(r Run) (record.Span, error) {
+	res := r.Result
 	s := record.Span{
+		record.BotID:     botID,
 		record.LatencyMs: res.FinishedAt.Sub(res.StartedAt).Milliseconds(),
 		kind:             "expect",
 		versionChecked:   res.VersionChecked,
@@ -83,28 +109,6 @@ func Attributes(res run.Result) record.Span {
 	if res.Verdict == run.Undecidable {
 		s[reason] = string(res.Reason)
 	}
-	for k, v := range map[string]string{
-		record.ExpectedSource: res.ExpectedSource,
-		record.RuleVersion:    res.SuiteDigest,
-		service:               res.Service,
-		targetVersion:         res.TargetVersion,
-		verdict:               string(res.Verdict),
-		runID:                 string(res.RunID),
-	} {
-		if v != "" {
-			s[k] = v
-		}
-	}
-	return s
-}
-
-// Span은 r을 record.Span으로 만들고 검사한다. 하나라도 어긋나면 span 없이 오류를 돌려준다.
-func Span(r Run) (record.Span, error) {
-	res := r.Result
-	// 대상 버전은 결과가 아니라 호출한 쪽이 준 값을 남긴다.
-	res.TargetVersion = r.TargetVersion
-	s := Attributes(res)
-	s[record.BotID] = botID
 	// bot.execution_status는 봇 실행의 상태다. 대상이 기대값에 실패한 실행도 success다.
 	var status string
 	switch res.Verdict {
@@ -118,6 +122,12 @@ func Span(r Run) (record.Span, error) {
 		record.Trigger:         r.Trigger,
 		record.ExecutionStatus: status,
 		record.DataScope:       r.DataScope,
+		record.ExpectedSource:  res.ExpectedSource,
+		record.RuleVersion:     res.SuiteDigest,
+		service:                res.Service,
+		targetVersion:          r.TargetVersion, // 결과가 아니라 호출한 쪽이 준 값
+		verdict:                string(res.Verdict),
+		runID:                  string(res.RunID),
 	} {
 		if v != "" {
 			s[k] = v
