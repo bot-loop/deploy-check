@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"slices"
@@ -39,18 +40,28 @@ func isolateCommand(ctx context.Context, args []string, getenv func(string) stri
 	fs.StringVar(&rec.DataScope, "data-scope", "", "data in the template, internal only (required)")
 	// -- 뒤는 프로그램과 그 인자라 플래그로 읽지 않는다.
 	var program []string
-	if i := slices.Index(args, "--"); i >= 0 {
-		args, program = args[:i], args[i+1:]
+	separator := slices.Index(args, "--")
+	if separator >= 0 {
+		args, program = args[:separator], args[separator+1:]
 	}
-	if err := fs.Parse(args); err != nil {
+	parseErr := fs.Parse(args)
+	if errors.Is(parseErr, flag.ErrHelp) {
 		return exitUsage
 	}
 	fail := func(code int, err error) int {
 		printError(stderr, err.Error())
 		return code
 	}
-	if err := removeRunOutputs(*out); err != nil {
+	// run처럼 인자를 보기 전에 지운다. --를 빠뜨렸으면 남는 인자부터는 프로그램의 것이라 그 뒤의 --out은 쓰지 않는다.
+	dir := *out
+	if parseErr != nil || separator >= 0 {
+		dir = flagValue(fs, args, "out")
+	}
+	if err := removeRunOutputs(dir); err != nil {
 		return fail(exitRecord, err)
+	}
+	if parseErr != nil {
+		return exitUsage
 	}
 	if fs.NArg() > 0 {
 		return fail(exitUsage, fmt.Errorf("unexpected argument %q", fs.Arg(0)))
